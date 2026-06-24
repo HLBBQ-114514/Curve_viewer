@@ -71,6 +71,13 @@ def test_gui_smoke_constructs_core_widgets() -> None:
     assert hasattr(panel, "curve_visibility_changed")
     assert hasattr(panel, "curve_name_changed")
     assert hasattr(panel, "curve_style_changed")
+    assert settings_dialog.draw_mode_combo.currentData() == "line"
+    assert settings_dialog.background_mode_combo.currentData() == "default"
+    assert settings_dialog.name_format_combo.currentData() == "file_y"
+    assert settings_dialog.legend_position_combo.currentData() == "top_right"
+    assert settings_dialog.nan_policy_combo.currentData() == "break"
+    assert settings_dialog.color_scheme_combo.currentData() == "default"
+    assert settings_dialog.display_options().curve_name_format == "file_y"
 
     settings_dialog.close()
     plot_widget.close()

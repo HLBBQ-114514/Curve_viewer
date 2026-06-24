@@ -21,6 +21,7 @@ from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions, 
 from curve_viewer.core.data_source import CurveDataSource, build_data_source
 from curve_viewer.core.import_csv import load_csv
 from curve_viewer.core.import_excel import list_excel_sheets, load_excel
+from curve_viewer.core.plot_enums import CURVE_NAME_FILE_X_Y, CURVE_NAME_Y_ONLY
 from curve_viewer.core.session import CurveViewerSession
 from curve_viewer.ui.curve_config_panel import CurveConfigPanel
 from curve_viewer.ui.plot_view_settings_dialog import PlotViewSettingsDialog
@@ -267,9 +268,9 @@ class MainWindow(QMainWindow):
         return curves
 
     def _format_curve_name(self, file_name: str, x_column: str, y_column: str) -> str:
-        if self.display_options.curve_name_format == "y":
+        if self.display_options.curve_name_format == CURVE_NAME_Y_ONLY:
             return y_column
-        if self.display_options.curve_name_format == "file_x_y":
+        if self.display_options.curve_name_format == CURVE_NAME_FILE_X_Y:
             return f"{file_name} / {x_column} / {y_column}"
         return f"{file_name} / {y_column}"
 
@@ -291,7 +292,7 @@ class MainWindow(QMainWindow):
         return replace(self.display_options)
 
     def apply_plot_display_options(self, options: PlotDisplayOptions) -> None:
-        self.display_options = replace(options)
+        self.display_options = options.normalized()
         self.plot_widget.apply_display_options(self.display_options)
         if self.display_options.default_show_symbols:
             self.plot_widget.set_show_symbols(True, self.display_options.default_symbol_size)

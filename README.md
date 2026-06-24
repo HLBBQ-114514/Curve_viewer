@@ -36,7 +36,7 @@ python -m curve_viewer.main
 
 - 独立 PyQt 主窗口，标题为 `Curve Viewer`。
 - 顶部工具栏、左侧数据源列表、中间绘图区、右侧曲线配置区和底部状态栏。
-- 导入 CSV 文件，默认尝试 `utf-8-sig`，失败后尝试 `gbk`。
+- 导入 CSV 文件，按 `utf-8-sig` / `utf-8` / `gb18030` / `gbk` 顺序尝试。
 - 导入 xlsx / xlsm / xls 文件，默认读取第一个 sheet，并预留 sheet 选择接口。
 - 表头读取、列类型识别和数据源缓存。
 - 选择一个 X 列和多个 Y 列后绘制多条曲线。
@@ -55,6 +55,16 @@ python -m curve_viewer.main
 - 大数据绘图前通过 `downsample_min_max` 做 min/max 抽稀。
 - 多文件导入和单文件查看模式；合并对比图模式仅预留结构。
 - 最小核心测试和 GUI smoke test。
+
+## 文本与编码约定
+
+- 程序内部配置、枚举和状态值使用稳定英文 / ASCII key。
+- UI 中文文本只作为显示 label，不作为内部逻辑值或后续配置保存值。
+- ComboBox 统一使用 `addItem(label, key)`，读取配置值时使用 `currentData()`。
+- 旧中文 label 或旧英文 label 只通过 `curve_viewer.core.plot_enums` 的 normalize 函数兼容读取，不作为新配置值写入。
+- 用户导入数据原样保留，包括中文列名、中文文本列、混合语言列名、用户曲线名、文件名和 sheet 名。
+- CSV 读取按 `utf-8-sig` / `utf-8` / `gb18030` / `gbk` 顺序尝试，不使用静默丢字符策略。
+- 后续如增加 CSV 导出，默认编码使用 `utf-8-sig`。
 
 ## 后续规划
 

@@ -173,7 +173,7 @@ class CurvePlotWidget(QWidget):
         self._rebuild_legend()
 
     def apply_display_options(self, display_options: PlotDisplayOptions) -> None:
-        self.display_options = replace(display_options)
+        self.display_options = display_options.normalized()
         pg.setConfigOptions(antialias=self.display_options.antialias)
         self.set_grid_visible(self.display_options.show_grid)
         self.legend.setVisible(self.display_options.show_legend)

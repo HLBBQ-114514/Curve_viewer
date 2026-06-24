@@ -44,7 +44,8 @@ class CurveConfigPanel(QWidget):
 
         self.source_label = QLabel("未选择数据源")
         self.view_mode_combo = QComboBox()
-        self.view_mode_combo.addItems(["单文件查看", "合并对比图（占位）"])
+        self.view_mode_combo.addItem("单文件查看", "single_file")
+        self.view_mode_combo.addItem("合并对比图（占位）", "compare_placeholder")
         self.view_mode_combo.setItemData(1, 0, Qt.UserRole - 1)
 
         self.x_combo = QComboBox()

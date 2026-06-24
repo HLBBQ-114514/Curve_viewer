@@ -1,0 +1,14 @@
+name: curve_viewer
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.11
+  - pip
+  - numpy
+  - pandas
+  - openpyxl
+  - pyqt
+  - pyqtgraph
+  - python-dateutil
+  - pytest

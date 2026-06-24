@@ -1,0 +1,7 @@
+numpy
+pandas
+openpyxl
+PyQt5
+pyqtgraph
+python-dateutil
+pytest

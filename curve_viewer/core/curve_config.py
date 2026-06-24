@@ -10,12 +10,14 @@ from curve_viewer.core.plot_enums import (
     DRAW_MODE_LINE,
     LEGEND_TOP_RIGHT,
     NAN_POLICY_BREAK,
+    X_AXIS_MODE_RAW,
     normalize_background_mode,
     normalize_color_scheme,
     normalize_curve_name_format,
     normalize_draw_mode,
     normalize_legend_position,
     normalize_nan_policy,
+    normalize_x_axis_mode,
 )
 
 
@@ -41,6 +43,8 @@ class PlotCurveConfig:
     line_width: float = 2.0
     show_symbols: bool | None = None
     symbol_size: int | None = None
+    name_is_custom: bool = False
+    line_width_is_custom: bool = False
 
 
 @dataclass
@@ -53,19 +57,34 @@ class PlotDisplayOptions:
     default_symbol_size: int = 5
     draw_mode: str = DRAW_MODE_LINE
     background_mode: str = BACKGROUND_DEFAULT
+    show_title: bool = False
+    plot_title: str = ""
+    x_axis_title: str = ""
+    y_axis_title: str = ""
+    x_axis_mode: str = X_AXIS_MODE_RAW
+    datetime_display_format: str = "%Y-%m-%d %H:%M:%S"
     curve_name_format: str = CURVE_NAME_FILE_Y
     legend_position: str = LEGEND_TOP_RIGHT
+    legend_font_size: int = 10
     nan_policy: str = NAN_POLICY_BREAK
+    max_display_points: int = 5000
     grid_alpha: float = 0.35
     color_scheme: str = COLOR_SCHEME_DEFAULT
 
     def __post_init__(self) -> None:
+        self.default_line_width = _clamp_float(self.default_line_width, 1.0, 6.0)
+        self.default_symbol_size = _clamp_int(self.default_symbol_size, 1, 12)
+        self.grid_alpha = _clamp_float(self.grid_alpha, 0.0, 1.0)
+        self.legend_font_size = _clamp_int(self.legend_font_size, 8, 16)
+        self.max_display_points = _clamp_int(self.max_display_points, 1000, 200000)
         self.draw_mode = normalize_draw_mode(self.draw_mode)
         self.background_mode = normalize_background_mode(self.background_mode)
         self.curve_name_format = normalize_curve_name_format(self.curve_name_format)
         self.legend_position = normalize_legend_position(self.legend_position)
         self.nan_policy = normalize_nan_policy(self.nan_policy)
         self.color_scheme = normalize_color_scheme(self.color_scheme)
+        self.x_axis_mode = normalize_x_axis_mode(self.x_axis_mode)
+        self.default_show_symbols = self.draw_mode != DRAW_MODE_LINE
 
     def normalized(self) -> "PlotDisplayOptions":
         return PlotDisplayOptions(
@@ -77,9 +96,17 @@ class PlotDisplayOptions:
             default_symbol_size=self.default_symbol_size,
             draw_mode=self.draw_mode,
             background_mode=self.background_mode,
+            show_title=self.show_title,
+            plot_title=self.plot_title,
+            x_axis_title=self.x_axis_title,
+            y_axis_title=self.y_axis_title,
+            x_axis_mode=self.x_axis_mode,
+            datetime_display_format=self.datetime_display_format,
             curve_name_format=self.curve_name_format,
             legend_position=self.legend_position,
+            legend_font_size=self.legend_font_size,
             nan_policy=self.nan_policy,
+            max_display_points=self.max_display_points,
             grid_alpha=self.grid_alpha,
             color_scheme=self.color_scheme,
         )
@@ -95,3 +122,19 @@ class PlotViewConfig:
     time_mode: str = "raw"
     curves: list[PlotCurveConfig] = field(default_factory=list)
     display_options: PlotDisplayOptions = field(default_factory=PlotDisplayOptions)
+
+
+def _clamp_float(value: object, minimum: float, maximum: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = minimum
+    return max(minimum, min(maximum, number))
+
+
+def _clamp_int(value: object, minimum: int, maximum: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = minimum
+    return max(minimum, min(maximum, number))

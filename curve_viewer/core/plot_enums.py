@@ -56,6 +56,28 @@ VALID_COLOR_SCHEMES = {
     COLOR_SCHEME_SOFT,
 }
 
+VIEW_MODE_SINGLE_FILE = "single_file"
+VIEW_MODE_COMPARE_PLACEHOLDER = "compare_placeholder"
+VALID_VIEW_MODES = {
+    VIEW_MODE_SINGLE_FILE,
+    VIEW_MODE_COMPARE_PLACEHOLDER,
+}
+
+X_AXIS_MODE_RAW = "raw"
+X_AXIS_MODE_ABSOLUTE_DATETIME = "absolute_datetime"
+X_AXIS_MODE_RELATIVE_SECONDS = "relative_seconds"
+X_AXIS_MODE_RELATIVE_MINUTES = "relative_minutes"
+X_AXIS_MODE_RELATIVE_HOURS = "relative_hours"
+X_AXIS_MODE_RELATIVE_DAYS = "relative_days"
+VALID_X_AXIS_MODES = {
+    X_AXIS_MODE_RAW,
+    X_AXIS_MODE_ABSOLUTE_DATETIME,
+    X_AXIS_MODE_RELATIVE_SECONDS,
+    X_AXIS_MODE_RELATIVE_MINUTES,
+    X_AXIS_MODE_RELATIVE_HOURS,
+    X_AXIS_MODE_RELATIVE_DAYS,
+}
+
 DRAW_MODE_ALIASES = {
     "线": DRAW_MODE_LINE,
     "点": DRAW_MODE_POINTS,
@@ -128,6 +150,36 @@ COLOR_SCHEME_ALIASES = {
     "contrast": COLOR_SCHEME_HIGH_CONTRAST,
 }
 
+X_AXIS_MODE_ALIASES = {
+    "原始值": X_AXIS_MODE_RAW,
+    "原始": X_AXIS_MODE_RAW,
+    "绝对时间": X_AXIS_MODE_ABSOLUTE_DATETIME,
+    "相对时间（秒）": X_AXIS_MODE_RELATIVE_SECONDS,
+    "相对时间(秒)": X_AXIS_MODE_RELATIVE_SECONDS,
+    "相对秒": X_AXIS_MODE_RELATIVE_SECONDS,
+    "相对时间（分钟）": X_AXIS_MODE_RELATIVE_MINUTES,
+    "相对时间(分钟)": X_AXIS_MODE_RELATIVE_MINUTES,
+    "相对分钟": X_AXIS_MODE_RELATIVE_MINUTES,
+    "相对时间（小时）": X_AXIS_MODE_RELATIVE_HOURS,
+    "相对时间(小时)": X_AXIS_MODE_RELATIVE_HOURS,
+    "相对小时": X_AXIS_MODE_RELATIVE_HOURS,
+    "相对时间（天）": X_AXIS_MODE_RELATIVE_DAYS,
+    "相对时间(天)": X_AXIS_MODE_RELATIVE_DAYS,
+    "相对天": X_AXIS_MODE_RELATIVE_DAYS,
+    "raw": X_AXIS_MODE_RAW,
+    "absolute": X_AXIS_MODE_ABSOLUTE_DATETIME,
+    "absolute datetime": X_AXIS_MODE_ABSOLUTE_DATETIME,
+    "absolute_datetime": X_AXIS_MODE_ABSOLUTE_DATETIME,
+    "relative seconds": X_AXIS_MODE_RELATIVE_SECONDS,
+    "relative_seconds": X_AXIS_MODE_RELATIVE_SECONDS,
+    "relative minutes": X_AXIS_MODE_RELATIVE_MINUTES,
+    "relative_minutes": X_AXIS_MODE_RELATIVE_MINUTES,
+    "relative hours": X_AXIS_MODE_RELATIVE_HOURS,
+    "relative_hours": X_AXIS_MODE_RELATIVE_HOURS,
+    "relative days": X_AXIS_MODE_RELATIVE_DAYS,
+    "relative_days": X_AXIS_MODE_RELATIVE_DAYS,
+}
+
 
 def _normalize(value: object, valid_values: set[str], aliases: Mapping[str, str], default: str) -> str:
     if value is None:
@@ -172,3 +224,7 @@ def normalize_nan_policy(value: object) -> str:
 
 def normalize_color_scheme(value: object) -> str:
     return _normalize(value, VALID_COLOR_SCHEMES, COLOR_SCHEME_ALIASES, COLOR_SCHEME_DEFAULT)
+
+
+def normalize_x_axis_mode(value: object) -> str:
+    return _normalize(value, VALID_X_AXIS_MODES, X_AXIS_MODE_ALIASES, X_AXIS_MODE_RAW)

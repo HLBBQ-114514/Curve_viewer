@@ -124,6 +124,29 @@ def _raw_numeric_values(series: pd.Series) -> np.ndarray:
     return np.asarray(numeric.values, dtype=float)
 
 
+def _raw_values_for_plot(series: pd.Series, metadata: dict) -> np.ndarray:
+    values = pd.Series(series, copy=False)
+    if pd.api.types.is_datetime64_any_dtype(values):
+        metadata["is_datetime"] = True
+        metadata["axis_display_mode"] = X_AXIS_MODE_ABSOLUTE_DATETIME
+        metadata["unit"] = "datetime"
+        parsed = try_parse_datetime_series(values)
+        metadata["datetime_origin"] = _datetime_origin_iso(parsed)
+        return np.asarray(datetime_series_to_epoch_seconds(values).values, dtype=float)
+
+    numeric = pd.to_numeric(values, errors="coerce")
+    if not numeric.notna().any():
+        parsed = try_parse_datetime_series(values)
+        if parsed.notna().any():
+            metadata["is_datetime"] = True
+            metadata["axis_display_mode"] = X_AXIS_MODE_ABSOLUTE_DATETIME
+            metadata["unit"] = "datetime"
+            metadata["datetime_origin"] = _datetime_origin_iso(parsed)
+            return np.asarray(datetime_series_to_epoch_seconds(values).values, dtype=float)
+
+    return np.asarray(numeric.values, dtype=float)
+
+
 def _datetime_origin_iso(parsed: pd.Series) -> str:
     valid = parsed.dropna()
     if valid.empty:
@@ -143,7 +166,7 @@ def convert_x_series_for_plot(series: pd.Series, x_axis_mode: str) -> tuple[np.n
     }
 
     if mode == X_AXIS_MODE_RAW:
-        return _raw_numeric_values(series), metadata
+        return _raw_values_for_plot(series, metadata), metadata
 
     parsed = try_parse_datetime_series(series)
     valid_mask = parsed.notna()

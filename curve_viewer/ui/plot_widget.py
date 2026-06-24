@@ -74,6 +74,34 @@ class _CurveXAxis(pg.AxisItem):
     def set_axis_mode(self, mode: str, datetime_format: str) -> None:
         self.x_axis_mode = mode
         self.datetime_format = datetime_format or "%Y-%m-%d %H:%M:%S"
+        if mode == X_AXIS_MODE_RAW:
+            self._set_auto_si_prefix(True)
+        else:
+            self._set_auto_si_prefix(False)
+            self._clear_si_prefix()
+
+    def _set_auto_si_prefix(self, enabled: bool) -> None:
+        try:
+            self.enableAutoSIPrefix(enabled)
+        except AttributeError:
+            self.autoSIPrefix = enabled
+
+    def _clear_si_prefix(self) -> None:
+        self.autoSIPrefixScale = 1.0
+        self.labelUnitPrefix = ""
+        self.labelUnits = ""
+        try:
+            self._updateLabel()
+        except Exception:
+            pass
+
+    def set_axis_label(self, text: str) -> None:
+        if self.x_axis_mode == X_AXIS_MODE_ABSOLUTE_DATETIME:
+            self.setLabel(text=text or "", units="", unitPrefix="", siPrefixEnableRanges=())
+            self._set_auto_si_prefix(False)
+            self._clear_si_prefix()
+        else:
+            self.setLabel(text=text or "")
 
     def tickStrings(self, values, scale, spacing):  # noqa: N802 - PyQtGraph API
         if self.x_axis_mode != X_AXIS_MODE_ABSOLUTE_DATETIME:
@@ -243,15 +271,16 @@ class CurvePlotWidget(QWidget):
         self.plot_item.setTitle(title if visible and title else "")
 
     def set_axis_titles(self, x_title: str, y_title: str) -> None:
-        self.plot_item.setLabel("bottom", x_title or "")
+        self.x_axis.set_axis_label(x_title or "")
         self.plot_item.setLabel("left", y_title or "")
 
     def _apply_x_axis_metadata(self, metadata: dict[str, Any] | None = None) -> None:
         metadata = metadata or {}
         mode = str(metadata.get("x_axis_mode") or self.display_options.x_axis_mode)
-        self.x_axis.set_axis_mode(mode, self.display_options.datetime_display_format)
+        axis_display_mode = str(metadata.get("axis_display_mode") or mode)
+        self.x_axis.set_axis_mode(axis_display_mode, self.display_options.datetime_display_format)
         axis_label = self.display_options.x_axis_title or str(metadata.get("axis_label") or "")
-        self.plot_item.setLabel("bottom", axis_label)
+        self.x_axis.set_axis_label(axis_label)
 
     def set_grid_style(self, alpha: float) -> None:
         self.display_options.grid_alpha = max(0.0, min(1.0, float(alpha)))

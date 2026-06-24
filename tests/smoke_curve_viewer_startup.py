@@ -100,6 +100,23 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     main_window._set_import_actions_enabled(True)
     main_window._set_plot_prepare_actions_enabled(False)
     main_window._set_plot_prepare_actions_enabled(True)
+    plot_widget._apply_x_axis_metadata({"x_axis_mode": enums.X_AXIS_MODE_ABSOLUTE_DATETIME, "axis_label": "time"})
+    assert getattr(plot_widget.x_axis, "autoSIPrefix", False) is False
+    assert "x1e" not in plot_widget.x_axis.labelString()
+    assert "2026" in plot_widget.x_axis.tickStrings([1773255638.0], 1, 1)[0]
+    plot_widget._apply_x_axis_metadata(
+        {
+            "x_axis_mode": enums.X_AXIS_MODE_RAW,
+            "axis_display_mode": enums.X_AXIS_MODE_ABSOLUTE_DATETIME,
+            "axis_label": "time",
+        }
+    )
+    assert plot_widget.x_axis.x_axis_mode == enums.X_AXIS_MODE_ABSOLUTE_DATETIME
+    assert "x1e" not in plot_widget.x_axis.labelString()
+    plot_widget._apply_x_axis_metadata({"x_axis_mode": enums.X_AXIS_MODE_RELATIVE_HOURS, "axis_label": "Time / h"})
+    assert "x0.001" not in plot_widget.x_axis.labelString()
+    plot_widget._apply_x_axis_metadata({"x_axis_mode": enums.X_AXIS_MODE_RAW, "axis_label": "x"})
+    assert getattr(plot_widget.x_axis, "autoSIPrefix", True) is True
     assert settings_dialog.tabs.count() == 3
     assert settings_dialog.draw_mode_combo.currentData() in enums.VALID_DRAW_MODES
     assert settings_dialog.background_mode_combo.currentData() in enums.VALID_BACKGROUND_MODES

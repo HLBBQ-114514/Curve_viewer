@@ -107,3 +107,15 @@ def test_raw_numeric_mode_keeps_numeric_values() -> None:
 
     assert metadata["x_axis_mode"] == X_AXIS_MODE_RAW
     assert x_values.tolist() == [1.0, 2.5, 4.0]
+
+
+def test_raw_datetime_mode_marks_axis_for_datetime_display() -> None:
+    series = pd.Series(pd.to_datetime(["2026-03-11 19:00:38", "2026-03-11 19:01:38"]), name="time")
+
+    x_values, metadata = convert_x_series_for_plot(series, X_AXIS_MODE_RAW)
+
+    assert metadata["x_axis_mode"] == X_AXIS_MODE_RAW
+    assert metadata["axis_display_mode"] == X_AXIS_MODE_ABSOLUTE_DATETIME
+    assert metadata["is_datetime"] is True
+    assert np.isclose(x_values[0], _epoch_seconds("2026-03-11 19:00:38"))
+    assert np.nanmax(x_values) < 1e11

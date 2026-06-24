@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import pandas as pd
 
 import curve_viewer.main as main_module
@@ -33,6 +35,16 @@ def test_core_structures_can_be_created() -> None:
 def test_time_convert_smoke() -> None:
     parsed = try_parse_datetime_series(pd.Series(["2024-01-01"]))
     assert parsed.notna().all()
+
+
+def _process_events_until(app, predicate, timeout_seconds: float = 3.0) -> None:
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        app.processEvents()
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("Timed out waiting for Qt async operation.")
 
 
 def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
@@ -71,6 +83,7 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
         "reset_view",
         "export_png",
         "has_visible_curves",
+        "plot_prepared_curves",
     ):
         assert hasattr(plot_widget, method_name)
 
@@ -80,8 +93,13 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert hasattr(main_window, "start_import_file")
     assert hasattr(main_window, "_set_import_actions_enabled")
     assert hasattr(main_window, "_cancel_import")
+    assert hasattr(main_window, "start_plot_prepare")
+    assert hasattr(main_window, "_set_plot_prepare_actions_enabled")
+    assert hasattr(main_window, "_cancel_plot_prepare")
     main_window._set_import_actions_enabled(False)
     main_window._set_import_actions_enabled(True)
+    main_window._set_plot_prepare_actions_enabled(False)
+    main_window._set_plot_prepare_actions_enabled(True)
     assert settings_dialog.tabs.count() == 3
     assert settings_dialog.draw_mode_combo.currentData() in enums.VALID_DRAW_MODES
     assert settings_dialog.background_mode_combo.currentData() in enums.VALID_BACKGROUND_MODES
@@ -139,6 +157,7 @@ def test_settings_apply_refreshes_existing_plot_without_duplicate_items(tmp_path
         item = window.config_panel.y_list.item(row)
         item.setSelected(item.data(Qt.UserRole) == "y")
     window.plot_current_source()
+    _process_events_until(app, lambda: window._plot_prepare_thread is None)
 
     assert len(window.plot_widget.curve_items) == 1
     assert len(window._current_curve_payloads) == 1
@@ -152,6 +171,7 @@ def test_settings_apply_refreshes_existing_plot_without_duplicate_items(tmp_path
         max_display_points=1000,
     )
     window.apply_plot_display_options(options, refresh_current_plot=True)
+    _process_events_until(app, lambda: window._plot_prepare_thread is None)
 
     assert len(window.plot_widget.curve_items) == 1
     assert window.plot_widget.curve_configs[curve_id].visible is False

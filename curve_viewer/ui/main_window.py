@@ -35,6 +35,7 @@ from curve_viewer.core.session import CurveViewerSession
 from curve_viewer.core.settings_manager import AppSettings, load_app_settings, save_app_settings
 from curve_viewer.ui.curve_config_panel import CurveConfigPanel
 from curve_viewer.ui.import_worker import ImportRequest, ImportWorker
+from curve_viewer.ui.plot_prepare_worker import PlotPrepareRequest, PlotPrepareWorker
 from curve_viewer.ui.plot_view_settings_dialog import PlotViewSettingsDialog
 from curve_viewer.ui.plot_widget import DEFAULT_COLORS, HIGH_CONTRAST_COLORS, SOFT_COLORS, CurvePlotWidget
 
@@ -57,6 +58,10 @@ class MainWindow(QMainWindow):
         self._import_worker: ImportWorker | None = None
         self._import_progress_dialog: QProgressDialog | None = None
         self._last_import_traceback = ""
+        self._plot_prepare_thread: QThread | None = None
+        self._plot_prepare_worker: PlotPrepareWorker | None = None
+        self._plot_prepare_preserve_view = False
+        self._last_plot_prepare_traceback = ""
 
         self.source_list = QListWidget()
         self.plot_widget = CurvePlotWidget()
@@ -179,6 +184,9 @@ class MainWindow(QMainWindow):
     def start_import_file(self, path: str, file_type: str | None = None) -> None:
         if self._import_thread is not None:
             self.statusBar().showMessage("已有导入任务正在执行")
+            return
+        if self._plot_prepare_thread is not None:
+            self.statusBar().showMessage("当前正在准备绘图数据")
             return
 
         resolved_type = file_type or self._guess_file_type(path)
@@ -381,17 +389,11 @@ class MainWindow(QMainWindow):
             display_options=replace(self.display_options),
         )
 
-        drawn_count = self.plot_widget.plot_curves(data_source, view_config, display_options=self.display_options)
         self.session.add_view(view_config)
         self.current_view_config = view_config
-        self._current_curve_payloads = list(self.plot_widget._last_curve_payloads)
         self._current_curve_configs = {curve.curve_id: curve for curve in curves}
         self.config_panel.update_curve_table(curves)
-        warning = self._x_axis_warning()
-        if warning:
-            self.statusBar().showMessage(warning)
-        else:
-            self.statusBar().showMessage(f"绘图完成: {drawn_count} 条曲线")
+        self.start_plot_prepare(data_source, view_config, preserve_view=False)
 
     def _build_curve_configs(self, data_source: CurveDataSource, x_column: str, y_columns: list[str]) -> list[PlotCurveConfig]:
         names: dict[str, int] = {}
@@ -416,6 +418,111 @@ class MainWindow(QMainWindow):
                 )
             )
         return curves
+
+    def start_plot_prepare(
+        self,
+        data_source: CurveDataSource,
+        view_config: PlotViewConfig,
+        preserve_view: bool = False,
+    ) -> None:
+        if self._plot_prepare_thread is not None:
+            self.statusBar().showMessage("当前正在准备绘图数据")
+            return
+        if self._import_thread is not None:
+            self.statusBar().showMessage("已有导入任务正在执行")
+            return
+
+        request = PlotPrepareRequest(
+            source_id=data_source.source_id,
+            file_name=data_source.file_name,
+            dataframe=data_source.dataframe,
+            x_column=view_config.curves[0].x_column if view_config.curves else "",
+            y_columns=[curve.y_column for curve in view_config.curves],
+            curve_configs={curve.curve_id: curve for curve in view_config.curves},
+            display_options=replace(self.display_options),
+        )
+        thread = QThread(self)
+        worker = PlotPrepareWorker(request)
+        worker.moveToThread(thread)
+
+        self._plot_prepare_thread = thread
+        self._plot_prepare_worker = worker
+        self._plot_prepare_preserve_view = preserve_view
+        self._last_plot_prepare_traceback = ""
+        self._set_plot_prepare_actions_enabled(False)
+        self.statusBar().showMessage("正在准备绘图数据...")
+
+        thread.started.connect(worker.run)
+        worker.started.connect(self._on_plot_prepare_started)
+        worker.progress.connect(self._on_plot_prepare_progress)
+        worker.finished.connect(self._on_plot_prepare_finished)
+        worker.failed.connect(self._on_plot_prepare_failed)
+        worker.cancelled.connect(self._on_plot_prepare_cancelled)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.cancelled.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        worker.cancelled.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._on_plot_prepare_thread_finished)
+        thread.start()
+
+    def _on_plot_prepare_started(self) -> None:
+        self.statusBar().showMessage("正在准备绘图数据...")
+
+    def _on_plot_prepare_progress(self, message: str) -> None:
+        self.statusBar().showMessage(message)
+
+    def _on_plot_prepare_finished(self, result) -> None:
+        self.statusBar().showMessage("正在绘制曲线...")
+        self.plot_widget.plot_prepared_curves(
+            result,
+            display_options=self.display_options,
+            preserve_view=self._plot_prepare_preserve_view,
+        )
+        self._current_curve_payloads = list(result.curves)
+        if self.current_view_config is not None:
+            self._current_curve_configs = {curve.curve_id: curve for curve in self.current_view_config.curves}
+            self.config_panel.update_curve_table(self.current_view_config.curves)
+
+        warning = self._x_axis_warning()
+        summary = (
+            f"绘图完成：{result.curve_count} 条曲线，"
+            f"原始 {result.raw_point_count} 点，显示 {result.displayed_point_count} 点，"
+            f"用时 {result.elapsed_seconds:.2f} s"
+        )
+        self.statusBar().showMessage(warning or summary)
+        self._set_plot_prepare_actions_enabled(True)
+
+    def _on_plot_prepare_failed(self, summary: str, details: str) -> None:
+        self._last_plot_prepare_traceback = details
+        print(details)
+        self.statusBar().showMessage(f"绘图数据准备失败: {summary}")
+        self._set_plot_prepare_actions_enabled(True)
+        QMessageBox.warning(self, "绘图失败", f"绘图数据准备失败: {summary}")
+
+    def _on_plot_prepare_cancelled(self) -> None:
+        self.statusBar().showMessage("绘图已取消")
+        self._set_plot_prepare_actions_enabled(True)
+
+    def _on_plot_prepare_thread_finished(self) -> None:
+        self._plot_prepare_thread = None
+        self._plot_prepare_worker = None
+
+    def _cancel_plot_prepare(self) -> None:
+        if self._plot_prepare_worker is not None:
+            self._plot_prepare_worker.cancel()
+        self.statusBar().showMessage("正在取消绘图...")
+
+    def _set_plot_prepare_actions_enabled(self, enabled: bool) -> None:
+        self.plot_action.setEnabled(enabled)
+        self.import_csv_action.setEnabled(enabled)
+        self.import_excel_action.setEnabled(enabled)
+        self.clear_plot_action.setEnabled(enabled)
+        self.clear_current_file_action.setEnabled(enabled)
+        self.clear_all_action.setEnabled(enabled)
+        self.settings_action.setEnabled(enabled)
 
     def _format_curve_name(self, file_name: str, x_column: str, y_column: str) -> str:
         if self.display_options.curve_name_format == CURVE_NAME_Y_ONLY:
@@ -467,23 +574,21 @@ class MainWindow(QMainWindow):
         if self.settings_dialog is not None:
             self.settings_dialog.set_display_options(self.display_options)
         if refresh_current_plot:
-            self.refresh_current_plot(preserve_view=True)
-            self.statusBar().showMessage(self._x_axis_warning() or "绘图视图设置已应用")
+            if not self.refresh_current_plot(preserve_view=True):
+                self.statusBar().showMessage("绘图视图设置已保存，将用于后续绘图")
         if save_settings:
             self._save_app_settings()
 
-    def refresh_current_plot(self, preserve_view: bool = True) -> None:
-        if not self._current_curve_payloads:
+    def refresh_current_plot(self, preserve_view: bool = True) -> bool:
+        if self.current_view_config is None or not self.current_view_config.curves:
             self.plot_widget.apply_display_options(self.display_options, refresh=False)
-            return
-        self.plot_widget.plot_curves(
-            self._current_curve_payloads,
-            self.current_view_config,
-            display_options=self.display_options,
-            preserve_view=preserve_view,
-        )
-        if self.current_view_config is not None:
-            self.config_panel.update_curve_table(self.current_view_config.curves)
+            return False
+        data_source = self.session.get_data_source(self.current_view_config.curves[0].source_id)
+        if data_source is None:
+            self.plot_widget.apply_display_options(self.display_options, refresh=False)
+            return False
+        self.start_plot_prepare(data_source, self.current_view_config, preserve_view=preserve_view)
+        return True
 
     def _x_axis_warning(self) -> str:
         metadata = getattr(self.plot_widget, "last_x_axis_metadata", {}) or {}
@@ -654,6 +759,11 @@ class MainWindow(QMainWindow):
         if self._import_thread is not None:
             self._cancel_import()
             QMessageBox.information(self, "正在导入", "导入任务仍在执行，已请求取消。请等待导入结束后再关闭窗口。")
+            event.ignore()
+            return
+        if self._plot_prepare_thread is not None:
+            self._cancel_plot_prepare()
+            QMessageBox.information(self, "正在绘图", "绘图数据仍在准备，已请求取消。请等待绘图准备结束后再关闭窗口。")
             event.ignore()
             return
         size = self.size()

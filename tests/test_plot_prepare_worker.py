@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import pandas as pd
+
+from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions
+from curve_viewer.core.plot_enums import X_AXIS_MODE_RAW, X_AXIS_MODE_RELATIVE_HOURS
+from curve_viewer.ui.plot_prepare_worker import (
+    PlotPrepareRequest,
+    PlotPrepareWorker,
+    prepare_plot_data,
+)
+
+
+def _request(options: PlotDisplayOptions, point_count: int = 200) -> PlotPrepareRequest:
+    dataframe = pd.DataFrame(
+        {
+            "time": pd.date_range("2024-01-01 00:00:00", periods=point_count, freq="h"),
+            "x": range(point_count),
+            "y": [float(i) for i in range(point_count)],
+        }
+    )
+    curve = PlotCurveConfig(
+        source_id="source-1",
+        source_name="sample.csv",
+        x_column="time" if options.x_axis_mode != X_AXIS_MODE_RAW else "x",
+        y_column="y",
+        display_name="sample / y",
+    )
+    return PlotPrepareRequest(
+        source_id="source-1",
+        file_name="sample.csv",
+        dataframe=dataframe,
+        x_column=curve.x_column,
+        y_columns=["y"],
+        curve_configs={curve.curve_id: curve},
+        display_options=options,
+    )
+
+
+def test_plot_prepare_request_can_be_created() -> None:
+    options = PlotDisplayOptions()
+    request = _request(options)
+
+    assert request.source_id == "source-1"
+    assert request.x_column == "x"
+    assert request.y_columns == ["y"]
+
+
+def test_plot_prepare_worker_can_be_constructed_without_starting_thread() -> None:
+    worker = PlotPrepareWorker(_request(PlotDisplayOptions()))
+
+    assert hasattr(worker, "started")
+    assert hasattr(worker, "progress")
+    assert hasattr(worker, "finished")
+    assert hasattr(worker, "failed")
+    assert hasattr(worker, "cancelled")
+    worker.cancel()
+
+
+def test_prepare_plot_data_raw_mode_and_downsample_limit() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RAW, max_display_points=1000)
+    result = prepare_plot_data(_request(options, point_count=2000))
+
+    assert result.curve_count == 1
+    assert result.raw_point_count == 2000
+    assert result.displayed_point_count <= 1000
+    assert result.curves[0].displayed_point_count <= 1000
+    assert result.curves[0].x_values[0] >= 0
+
+
+def test_prepare_plot_data_relative_hours() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RELATIVE_HOURS, max_display_points=5000)
+    result = prepare_plot_data(_request(options))
+
+    assert result.curve_count == 1
+    assert result.x_axis_metadata["unit"] == "h"
+    assert result.curves[0].x_values[0] == 0
+    assert result.curves[0].x_values[1] == 1
+    assert result.displayed_point_count == 200
+
+
+def test_prepare_plot_data_does_not_require_ui_objects() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RAW)
+    progress_messages: list[str] = []
+
+    result = prepare_plot_data(_request(options), progress_callback=progress_messages.append)
+
+    assert result.curves
+    assert progress_messages
+    assert any("X" in message for message in progress_messages)

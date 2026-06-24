@@ -152,6 +152,51 @@ class CurvePlotWidget(QWidget):
         self._last_curve_payloads = payloads
         return self._render_payloads(preserve_view=preserve_view, max_points=max_points)
 
+    def plot_prepared_curves(
+        self,
+        result,
+        display_options: PlotDisplayOptions | None = None,
+        preserve_view: bool = False,
+    ) -> int:
+        if display_options is not None:
+            self.apply_display_options(display_options, refresh=False)
+
+        view_range = self.capture_view_range() if preserve_view else None
+        self._remove_curve_items()
+        self.apply_display_options(self.display_options, refresh=False)
+
+        for payload in result.curves:
+            curve = PlotCurveConfig(
+                curve_id=payload.curve_id,
+                source_id=payload.source_id,
+                source_name=payload.file_name,
+                x_column=payload.x_column,
+                y_column=payload.y_column,
+                display_name=payload.display_name,
+                visible=payload.visible,
+                color=payload.color,
+                line_width=payload.line_width,
+                show_symbols=payload.show_symbols,
+                symbol_size=payload.symbol_size,
+                name_is_custom=payload.name_is_custom,
+                line_width_is_custom=payload.line_width_is_custom,
+            )
+            item = self._create_plot_item(curve, payload.x_values, payload.y_values)
+            item.setVisible(curve.visible)
+            self.plot_item.addItem(item)
+            self.curve_items[curve.curve_id] = item
+            self.curve_configs[curve.curve_id] = curve
+            self.curve_data[curve.curve_id] = (payload.x_values, payload.y_values)
+
+        self.last_x_axis_metadata = dict(result.x_axis_metadata or {})
+        self._apply_x_axis_metadata(self.last_x_axis_metadata)
+        self._rebuild_legend()
+        if preserve_view and view_range:
+            self.restore_view_range(view_range)
+        else:
+            self.reset_view()
+        return int(result.curve_count)
+
     def refresh_curves(self, display_options: PlotDisplayOptions | None = None, preserve_view: bool = True) -> int:
         if display_options is not None:
             self.apply_display_options(display_options, refresh=False)

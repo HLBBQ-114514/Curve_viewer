@@ -21,6 +21,8 @@ from PyQt5.QtWidgets import (
 
 from curve_viewer.core.curve_config import PlotCurveConfig
 from curve_viewer.core.data_source import CurveDataSource, TableColumnInfo
+from curve_viewer.core.plot_enums import VIEW_MODE_COMPARE_PLACEHOLDER, VIEW_MODE_SINGLE_FILE
+from curve_viewer.ui.texts import populate_combo, view_mode_label
 
 
 class CurveConfigPanel(QWidget):
@@ -44,8 +46,14 @@ class CurveConfigPanel(QWidget):
 
         self.source_label = QLabel("未选择数据源")
         self.view_mode_combo = QComboBox()
-        self.view_mode_combo.addItem("单文件查看", "single_file")
-        self.view_mode_combo.addItem("合并对比图（占位）", "compare_placeholder")
+        populate_combo(
+            self.view_mode_combo,
+            [
+                (VIEW_MODE_SINGLE_FILE, view_mode_label(VIEW_MODE_SINGLE_FILE)),
+                (VIEW_MODE_COMPARE_PLACEHOLDER, view_mode_label(VIEW_MODE_COMPARE_PLACEHOLDER)),
+            ],
+            VIEW_MODE_SINGLE_FILE,
+        )
         self.view_mode_combo.setItemData(1, 0, Qt.UserRole - 1)
 
         self.x_combo = QComboBox()

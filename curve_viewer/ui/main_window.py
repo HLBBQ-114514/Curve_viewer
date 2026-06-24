@@ -21,11 +21,19 @@ from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions, 
 from curve_viewer.core.data_source import CurveDataSource, build_data_source
 from curve_viewer.core.import_csv import load_csv
 from curve_viewer.core.import_excel import list_excel_sheets, load_excel
-from curve_viewer.core.plot_enums import CURVE_NAME_FILE_X_Y, CURVE_NAME_Y_ONLY
+from curve_viewer.core.plot_enums import (
+    COLOR_SCHEME_HIGH_CONTRAST,
+    COLOR_SCHEME_SOFT,
+    CURVE_NAME_FILE_X_Y,
+    CURVE_NAME_Y_ONLY,
+    DRAW_MODE_LINE,
+    DRAW_MODE_LINE_POINTS,
+    DRAW_MODE_POINTS,
+)
 from curve_viewer.core.session import CurveViewerSession
 from curve_viewer.ui.curve_config_panel import CurveConfigPanel
 from curve_viewer.ui.plot_view_settings_dialog import PlotViewSettingsDialog
-from curve_viewer.ui.plot_widget import DEFAULT_COLORS, CurvePlotWidget
+from curve_viewer.ui.plot_widget import DEFAULT_COLORS, HIGH_CONTRAST_COLORS, SOFT_COLORS, CurvePlotWidget
 
 
 class MainWindow(QMainWindow):
@@ -38,6 +46,8 @@ class MainWindow(QMainWindow):
         self.display_options = PlotDisplayOptions()
         self.settings_dialog: PlotViewSettingsDialog | None = None
         self.current_view_config: PlotViewConfig | None = None
+        self._current_curve_payloads: list[dict] = []
+        self._current_curve_configs: dict[str, PlotCurveConfig] = {}
 
         self.source_list = QListWidget()
         self.plot_widget = CurvePlotWidget()
@@ -52,7 +62,7 @@ class MainWindow(QMainWindow):
         self.config_panel.curve_visibility_changed.connect(self.on_curve_visibility_changed)
         self.config_panel.curve_name_changed.connect(self.on_curve_name_changed)
         self.config_panel.curve_style_changed.connect(self.on_curve_style_changed)
-        self.apply_plot_display_options(self.display_options)
+        self.apply_plot_display_options(self.display_options, refresh_current_plot=False)
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Main Toolbar", self)
@@ -240,8 +250,14 @@ class MainWindow(QMainWindow):
         drawn_count = self.plot_widget.plot_curves(data_source, view_config, display_options=self.display_options)
         self.session.add_view(view_config)
         self.current_view_config = view_config
+        self._current_curve_payloads = list(self.plot_widget._last_curve_payloads)
+        self._current_curve_configs = {curve.curve_id: curve for curve in curves}
         self.config_panel.update_curve_table(curves)
-        self.statusBar().showMessage(f"绘图完成: {drawn_count} 条曲线")
+        warning = self._x_axis_warning()
+        if warning:
+            self.statusBar().showMessage(warning)
+        else:
+            self.statusBar().showMessage(f"绘图完成: {drawn_count} 条曲线")
 
     def _build_curve_configs(self, data_source: CurveDataSource, x_column: str, y_columns: list[str]) -> list[PlotCurveConfig]:
         names: dict[str, int] = {}
@@ -259,9 +275,9 @@ class MainWindow(QMainWindow):
                     display_name=display_name,
                     axis="left",
                     visible=True,
-                    color=DEFAULT_COLORS[index % len(DEFAULT_COLORS)],
+                    color=self._color_for_index(index),
                     line_width=self.display_options.default_line_width,
-                    show_symbols=self.display_options.default_show_symbols,
+                    show_symbols=self.display_options.draw_mode in {DRAW_MODE_POINTS, DRAW_MODE_LINE_POINTS},
                     symbol_size=self.display_options.default_symbol_size,
                 )
             )
@@ -273,6 +289,15 @@ class MainWindow(QMainWindow):
         if self.display_options.curve_name_format == CURVE_NAME_FILE_X_Y:
             return f"{file_name} / {x_column} / {y_column}"
         return f"{file_name} / {y_column}"
+
+    def _color_for_index(self, index: int) -> str:
+        if self.display_options.color_scheme == COLOR_SCHEME_HIGH_CONTRAST:
+            colors = HIGH_CONTRAST_COLORS
+        elif self.display_options.color_scheme == COLOR_SCHEME_SOFT:
+            colors = SOFT_COLORS
+        else:
+            colors = DEFAULT_COLORS
+        return colors[index % len(colors)]
 
     def open_plot_view_settings(self) -> None:
         if self.settings_dialog is None:
@@ -289,18 +314,63 @@ class MainWindow(QMainWindow):
         self.settings_dialog = None
 
     def get_current_plot_display_options(self) -> PlotDisplayOptions:
-        return replace(self.display_options)
+        return self.display_options.normalized()
 
-    def apply_plot_display_options(self, options: PlotDisplayOptions) -> None:
+    def apply_plot_display_options(self, options: PlotDisplayOptions, refresh_current_plot: bool = True) -> None:
+        previous_options = self.display_options
         self.display_options = options.normalized()
-        self.plot_widget.apply_display_options(self.display_options)
-        if self.display_options.default_show_symbols:
-            self.plot_widget.set_show_symbols(True, self.display_options.default_symbol_size)
+        self._sync_current_curve_configs_for_options(previous_options)
+        self.plot_widget.apply_display_options(self.display_options, refresh=False)
         self.sync_toolbar_from_display_options(self.display_options)
         if self.current_view_config is not None:
             self.current_view_config.display_options = replace(self.display_options)
         if self.settings_dialog is not None:
             self.settings_dialog.set_display_options(self.display_options)
+        if refresh_current_plot:
+            self.refresh_current_plot(preserve_view=True)
+            self.statusBar().showMessage(self._x_axis_warning() or "绘图视图设置已应用")
+
+    def refresh_current_plot(self, preserve_view: bool = True) -> None:
+        if not self._current_curve_payloads:
+            self.plot_widget.apply_display_options(self.display_options, refresh=False)
+            return
+        self.plot_widget.plot_curves(
+            self._current_curve_payloads,
+            self.current_view_config,
+            display_options=self.display_options,
+            preserve_view=preserve_view,
+        )
+        if self.current_view_config is not None:
+            self.config_panel.update_curve_table(self.current_view_config.curves)
+
+    def _x_axis_warning(self) -> str:
+        metadata = getattr(self.plot_widget, "last_x_axis_metadata", {}) or {}
+        warning = metadata.get("warning")
+        return str(warning) if warning else ""
+
+    def _sync_current_curve_configs_for_options(self, previous_options: PlotDisplayOptions) -> None:
+        if self.current_view_config is None:
+            return
+        if previous_options.curve_name_format != self.display_options.curve_name_format:
+            self._update_auto_curve_names()
+        for curve in self.current_view_config.curves:
+            if not curve.line_width_is_custom:
+                curve.line_width = self.display_options.default_line_width
+            curve.show_symbols = self.display_options.draw_mode in {DRAW_MODE_POINTS, DRAW_MODE_LINE_POINTS}
+            curve.symbol_size = self.display_options.default_symbol_size
+        self._current_curve_configs = {curve.curve_id: curve for curve in self.current_view_config.curves}
+
+    def _update_auto_curve_names(self) -> None:
+        if self.current_view_config is None:
+            return
+        names: dict[str, int] = {}
+        for curve in self.current_view_config.curves:
+            if curve.name_is_custom:
+                names[curve.display_name] = names.get(curve.display_name, 0) + 1
+                continue
+            base_name = self._format_curve_name(curve.source_name or curve.source_id, curve.x_column, curve.y_column)
+            names[base_name] = names.get(base_name, 0) + 1
+            curve.display_name = base_name if names[base_name] == 1 else f"{base_name} ({names[base_name]})"
 
     def sync_toolbar_from_display_options(self, options: PlotDisplayOptions) -> None:
         blockers = [
@@ -311,7 +381,7 @@ class MainWindow(QMainWindow):
         try:
             self.show_grid_action.setChecked(options.show_grid)
             self.show_legend_action.setChecked(options.show_legend)
-            self.show_symbols_action.setChecked(options.default_show_symbols)
+            self.show_symbols_action.setChecked(options.draw_mode in {DRAW_MODE_POINTS, DRAW_MODE_LINE_POINTS})
         finally:
             del blockers
 
@@ -319,25 +389,39 @@ class MainWindow(QMainWindow):
         options = replace(self.display_options)
         options.show_grid = self.show_grid_action.isChecked()
         options.show_legend = self.show_legend_action.isChecked()
-        options.default_show_symbols = self.show_symbols_action.isChecked()
-        self.apply_plot_display_options(options)
-        self.plot_widget.set_show_symbols(options.default_show_symbols, options.default_symbol_size)
+        show_symbols = self.show_symbols_action.isChecked()
+        options.default_show_symbols = show_symbols
+        if show_symbols:
+            if options.draw_mode == DRAW_MODE_LINE:
+                options.draw_mode = DRAW_MODE_LINE_POINTS
+        else:
+            options.draw_mode = DRAW_MODE_LINE
+        self.apply_plot_display_options(options, refresh_current_plot=True)
 
     def on_curve_visibility_changed(self, curve_id: str, visible: bool) -> None:
         self.plot_widget.set_curve_visible(curve_id, visible)
         curve = self._find_current_curve(curve_id)
         if curve is not None:
             curve.visible = visible
+        if curve_id in self._current_curve_configs:
+            self._current_curve_configs[curve_id].visible = visible
         self.statusBar().showMessage("曲线显示状态已更新")
 
     def on_curve_name_changed(self, curve_id: str, name: str) -> None:
-        self.plot_widget.update_curve_style(curve_id, {"display_name": name})
+        self.plot_widget.update_curve_style(curve_id, {"display_name": name, "name_is_custom": True})
         curve = self._find_current_curve(curve_id)
         if curve is not None:
             curve.display_name = name
+            curve.name_is_custom = True
+        if curve_id in self._current_curve_configs:
+            self._current_curve_configs[curve_id].display_name = name
+            self._current_curve_configs[curve_id].name_is_custom = True
         self.statusBar().showMessage("曲线名称已更新")
 
     def on_curve_style_changed(self, curve_id: str, style: dict) -> None:
+        style = dict(style)
+        if "line_width" in style:
+            style["line_width_is_custom"] = True
         self.plot_widget.update_curve_style(curve_id, style)
         curve = self._find_current_curve(curve_id)
         if curve is not None:
@@ -358,6 +442,8 @@ class MainWindow(QMainWindow):
         self.plot_widget.clear_plot()
         self.config_panel.clear_curve_table()
         self.current_view_config = None
+        self._current_curve_payloads.clear()
+        self._current_curve_configs.clear()
         if self.session.active_view_id:
             self.session.views.pop(self.session.active_view_id, None)
             self.session.active_view_id = None
@@ -392,6 +478,8 @@ class MainWindow(QMainWindow):
         self.plot_widget.clear_plot()
         self.session.clear()
         self.current_view_config = None
+        self._current_curve_payloads.clear()
+        self._current_curve_configs.clear()
         self.statusBar().showMessage("已清空全部数据")
 
     def export_png(self) -> None:

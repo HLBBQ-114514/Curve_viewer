@@ -6,6 +6,7 @@ import curve_viewer.main as main_module
 from curve_viewer.core.column_detect import detect_columns
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotViewConfig
 from curve_viewer.core.data_source import build_data_source
+from curve_viewer.core import plot_enums as enums
 from curve_viewer.core.session import CurveViewerSession
 from curve_viewer.core.time_convert import try_parse_datetime_series
 
@@ -62,6 +63,11 @@ def test_gui_smoke_constructs_core_widgets() -> None:
         "set_antialias",
         "set_show_symbols",
         "apply_display_options",
+        "refresh_curves",
+        "capture_view_range",
+        "restore_view_range",
+        "set_background_mode",
+        "set_axis_titles",
         "reset_view",
         "export_png",
         "has_visible_curves",
@@ -71,16 +77,82 @@ def test_gui_smoke_constructs_core_widgets() -> None:
     assert hasattr(panel, "curve_visibility_changed")
     assert hasattr(panel, "curve_name_changed")
     assert hasattr(panel, "curve_style_changed")
-    assert settings_dialog.draw_mode_combo.currentData() == "line"
-    assert settings_dialog.background_mode_combo.currentData() == "default"
-    assert settings_dialog.name_format_combo.currentData() == "file_y"
-    assert settings_dialog.legend_position_combo.currentData() == "top_right"
-    assert settings_dialog.nan_policy_combo.currentData() == "break"
-    assert settings_dialog.color_scheme_combo.currentData() == "default"
+    assert settings_dialog.tabs.count() == 3
+    assert settings_dialog.draw_mode_combo.currentData() in enums.VALID_DRAW_MODES
+    assert settings_dialog.background_mode_combo.currentData() in enums.VALID_BACKGROUND_MODES
+    assert settings_dialog.name_format_combo.currentData() in enums.VALID_CURVE_NAME_FORMATS
+    assert settings_dialog.x_axis_mode_combo.currentData() in enums.VALID_X_AXIS_MODES
+    assert settings_dialog.legend_position_combo.currentData() in enums.VALID_LEGEND_POSITIONS
+    assert settings_dialog.nan_policy_combo.currentData() in enums.VALID_NAN_POLICIES
+    assert settings_dialog.color_scheme_combo.currentData() in enums.VALID_COLOR_SCHEMES
+    settings_dialog.default_line_width_spin.setValue(3.5)
+    settings_dialog.default_symbol_size_spin.setValue(9)
+    settings_dialog.max_display_points_spin.setValue(12000)
+    settings_dialog.legend_font_size_spin.setValue(12)
+    settings_dialog.x_axis_mode_combo.setCurrentIndex(
+        settings_dialog.x_axis_mode_combo.findData(enums.X_AXIS_MODE_RELATIVE_HOURS)
+    )
+    settings_dialog.plot_title_edit.setText("Test title")
+    settings_dialog.show_title_checkbox.setChecked(True)
+    options = settings_dialog.display_options()
+    assert options.default_line_width == 3.5
+    assert options.default_symbol_size == 9
+    assert options.max_display_points == 12000
+    assert options.legend_font_size == 12
+    assert options.x_axis_mode == enums.X_AXIS_MODE_RELATIVE_HOURS
+    assert options.plot_title == "Test title"
+    assert options.show_title is True
     assert settings_dialog.display_options().curve_name_format == "file_y"
 
     settings_dialog.close()
     plot_widget.close()
     panel.close()
     main_window.close()
+    assert app is not None
+
+
+def test_settings_apply_refreshes_existing_plot_without_duplicate_items(tmp_path) -> None:
+    from curve_viewer.qt_bootstrap import configure_qt_plugin_paths
+
+    configure_qt_plugin_paths()
+
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QApplication
+
+    from curve_viewer.core.curve_config import PlotDisplayOptions
+    from curve_viewer.core.plot_enums import DRAW_MODE_LINE_POINTS
+    from curve_viewer.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    csv_path = tmp_path / "sample.csv"
+    pd.DataFrame({"x": [0, 1, 2, 3], "y": [1.0, 2.0, 3.0, 4.0]}).to_csv(csv_path, index=False)
+
+    window = MainWindow()
+    assert window.load_file(str(csv_path)) is not None
+    window.config_panel.x_combo.setCurrentText("x")
+    for row in range(window.config_panel.y_list.count()):
+        item = window.config_panel.y_list.item(row)
+        item.setSelected(item.data(Qt.UserRole) == "y")
+    window.plot_current_source()
+
+    assert len(window.plot_widget.curve_items) == 1
+    assert len(window._current_curve_payloads) == 1
+    curve_id = next(iter(window.plot_widget.curve_items))
+    window.on_curve_visibility_changed(curve_id, False)
+
+    options = PlotDisplayOptions(
+        default_line_width=4.0,
+        default_symbol_size=9,
+        draw_mode=DRAW_MODE_LINE_POINTS,
+        max_display_points=1000,
+    )
+    window.apply_plot_display_options(options, refresh_current_plot=True)
+
+    assert len(window.plot_widget.curve_items) == 1
+    assert window.plot_widget.curve_configs[curve_id].visible is False
+    assert window.current_view_config is not None
+    assert window.current_view_config.curves[0].line_width == 4.0
+    assert window.display_options.draw_mode == DRAW_MODE_LINE_POINTS
+
+    window.close()
     assert app is not None

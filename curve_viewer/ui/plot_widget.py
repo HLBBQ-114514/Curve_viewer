@@ -1,18 +1,36 @@
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pyqtgraph as pg
 import pyqtgraph.exporters
+from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import QVBoxLayout, QWidget
 
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions, PlotViewConfig
 from curve_viewer.core.data_source import CurveDataSource
 from curve_viewer.core.downsample import downsample_min_max
-from curve_viewer.core.time_convert import try_parse_datetime_series
+from curve_viewer.core.plot_enums import (
+    BACKGROUND_BLACK,
+    BACKGROUND_DEFAULT,
+    BACKGROUND_WHITE,
+    COLOR_SCHEME_HIGH_CONTRAST,
+    COLOR_SCHEME_SOFT,
+    DRAW_MODE_LINE,
+    DRAW_MODE_LINE_POINTS,
+    DRAW_MODE_POINTS,
+    LEGEND_BOTTOM_LEFT,
+    LEGEND_BOTTOM_RIGHT,
+    LEGEND_TOP_LEFT,
+    NAN_POLICY_BREAK,
+    NAN_POLICY_CONNECT,
+    X_AXIS_MODE_ABSOLUTE_DATETIME,
+    X_AXIS_MODE_RAW,
+)
+from curve_viewer.core.time_convert import convert_x_series_for_plot
 
 
 DEFAULT_COLORS = [
@@ -25,6 +43,49 @@ DEFAULT_COLORS = [
     "#8c564b",
     "#e377c2",
 ]
+HIGH_CONTRAST_COLORS = [
+    "#000000",
+    "#e41a1c",
+    "#377eb8",
+    "#4daf4a",
+    "#984ea3",
+    "#ff7f00",
+    "#a65628",
+    "#f781bf",
+]
+SOFT_COLORS = [
+    "#4c78a8",
+    "#f58518",
+    "#54a24b",
+    "#e45756",
+    "#72b7b2",
+    "#b279a2",
+    "#ff9da6",
+    "#9d755d",
+]
+
+
+class _CurveXAxis(pg.AxisItem):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.x_axis_mode = X_AXIS_MODE_RAW
+        self.datetime_format = "%Y-%m-%d %H:%M:%S"
+
+    def set_axis_mode(self, mode: str, datetime_format: str) -> None:
+        self.x_axis_mode = mode
+        self.datetime_format = datetime_format or "%Y-%m-%d %H:%M:%S"
+
+    def tickStrings(self, values, scale, spacing):  # noqa: N802 - PyQtGraph API
+        if self.x_axis_mode != X_AXIS_MODE_ABSOLUTE_DATETIME:
+            return super().tickStrings(values, scale, spacing)
+
+        labels = []
+        for value in values:
+            try:
+                labels.append(pd.Timestamp(float(value), unit="s").strftime(self.datetime_format))
+            except Exception:
+                labels.append("")
+        return labels
 
 
 class CurvePlotWidget(QWidget):
@@ -34,16 +95,18 @@ class CurvePlotWidget(QWidget):
         self.curve_items: dict[str, pg.PlotDataItem] = {}
         self.curve_configs: dict[str, PlotCurveConfig] = {}
         self.curve_data: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._last_curve_payloads: list[dict[str, Any]] = []
+        self.last_x_axis_metadata: dict[str, Any] = {}
+        self._default_background_mode = BACKGROUND_DEFAULT
 
-        self.plot_widget = pg.PlotWidget()
+        self.x_axis = _CurveXAxis(orientation="bottom")
+        self.plot_widget = pg.PlotWidget(axisItems={"bottom": self.x_axis})
         self.plot_item = self.plot_widget.getPlotItem()
         self.legend = self.plot_item.addLegend()
 
-        self.plot_item.setLabel("bottom", "X")
-        self.plot_item.setLabel("left", "Y")
         self.plot_widget.setMouseEnabled(x=True, y=True)
         self.plot_widget.getViewBox().setMouseMode(pg.ViewBox.PanMode)
-        self.apply_display_options(self.display_options)
+        self.apply_display_options(self.display_options, refresh=False)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -53,11 +116,8 @@ class CurvePlotWidget(QWidget):
         self.clear_plot()
 
     def clear_plot(self) -> None:
-        for item in list(self.curve_items.values()):
-            self.plot_item.removeItem(item)
-        self.curve_items.clear()
-        self.curve_configs.clear()
-        self.curve_data.clear()
+        self._remove_curve_items()
+        self._last_curve_payloads.clear()
         self._clear_legend()
 
     def restore_all(self) -> None:
@@ -69,49 +129,108 @@ class CurvePlotWidget(QWidget):
 
     def plot_curves(
         self,
-        data_source: CurveDataSource,
-        view_config: PlotViewConfig,
+        curve_payloads_or_source,
+        view_config: PlotViewConfig | None = None,
         display_options: PlotDisplayOptions | None = None,
-        max_points: int = 5000,
+        preserve_view: bool = False,
+        max_points: int | None = None,
     ) -> int:
         if display_options is not None:
-            self.apply_display_options(display_options)
+            self.apply_display_options(display_options, refresh=False)
+        elif view_config is not None:
+            self.apply_display_options(view_config.display_options, refresh=False)
+
+        if isinstance(curve_payloads_or_source, list):
+            payloads = curve_payloads_or_source
+            if view_config is not None:
+                self.plot_item.setTitle(self._visible_title(view_config.title))
         else:
-            self.apply_display_options(view_config.display_options)
+            if view_config is None:
+                raise ValueError("view_config is required when plotting from a data source.")
+            payloads = self._build_payloads_from_source(curve_payloads_or_source, view_config)
 
-        self.clear_plot()
-        self.plot_item.setTitle(view_config.title)
+        self._last_curve_payloads = payloads
+        return self._render_payloads(preserve_view=preserve_view, max_points=max_points)
 
-        drawn_count = 0
-        for index, curve in enumerate(view_config.curves):
-            if curve.x_column not in data_source.dataframe or curve.y_column not in data_source.dataframe:
-                continue
+    def refresh_curves(self, display_options: PlotDisplayOptions | None = None, preserve_view: bool = True) -> int:
+        if display_options is not None:
+            self.apply_display_options(display_options, refresh=False)
+        if not self._last_curve_payloads:
+            self.apply_display_options(self.display_options, refresh=False)
+            return 0
+        return self._render_payloads(preserve_view=preserve_view)
 
-            prepared = self._prepare_curve_data(data_source, curve, max_points)
-            if prepared is None:
-                continue
+    def apply_display_options(self, display_options: PlotDisplayOptions, refresh: bool = True) -> None:
+        self.display_options = display_options.normalized()
+        pg.setConfigOptions(antialias=self.display_options.antialias)
+        self.set_background_mode(self.display_options.background_mode)
+        self.set_plot_title(self.display_options.plot_title, self.display_options.show_title)
+        self.set_axis_titles(self.display_options.x_axis_title, self.display_options.y_axis_title)
+        self._apply_x_axis_metadata()
+        self.set_grid_style(self.display_options.grid_alpha)
+        self.set_legend_visible(self.display_options.show_legend)
+        self._apply_legend_options()
+        if refresh:
+            self.refresh_curves(preserve_view=True)
 
-            x_ds, y_ds = prepared
-            color = curve.color or DEFAULT_COLORS[index % len(DEFAULT_COLORS)]
-            curve.color = color
-            if curve.line_width <= 0:
-                curve.line_width = self.display_options.default_line_width
-            if curve.show_symbols is None:
-                curve.show_symbols = self.display_options.default_show_symbols
-            if curve.symbol_size is None:
-                curve.symbol_size = self.display_options.default_symbol_size
+    def capture_view_range(self):
+        view_range = self.plot_item.vb.viewRange()
+        return [list(view_range[0]), list(view_range[1])]
 
-            item = self._create_plot_item(curve, x_ds, y_ds)
-            item.setVisible(curve.visible)
-            self.plot_item.addItem(item)
-            self.curve_items[curve.curve_id] = item
-            self.curve_configs[curve.curve_id] = replace(curve)
-            self.curve_data[curve.curve_id] = (x_ds, y_ds)
-            drawn_count += 1
+    def restore_view_range(self, view_range) -> None:
+        if not view_range:
+            return
+        try:
+            self.plot_item.setXRange(view_range[0][0], view_range[0][1], padding=0)
+            self.plot_item.setYRange(view_range[1][0], view_range[1][1], padding=0)
+        except Exception:
+            self.reset_view()
 
+    def set_background_mode(self, mode: str) -> None:
+        if mode == BACKGROUND_WHITE:
+            self.plot_widget.setBackground("w")
+        elif mode == BACKGROUND_BLACK:
+            self.plot_widget.setBackground("k")
+        else:
+            self.plot_widget.setBackground(None)
+
+    def set_plot_title(self, title: str, visible: bool) -> None:
+        self.plot_item.setTitle(title if visible and title else "")
+
+    def set_axis_titles(self, x_title: str, y_title: str) -> None:
+        self.plot_item.setLabel("bottom", x_title or "")
+        self.plot_item.setLabel("left", y_title or "")
+
+    def _apply_x_axis_metadata(self, metadata: dict[str, Any] | None = None) -> None:
+        metadata = metadata or {}
+        mode = str(metadata.get("x_axis_mode") or self.display_options.x_axis_mode)
+        self.x_axis.set_axis_mode(mode, self.display_options.datetime_display_format)
+        axis_label = self.display_options.x_axis_title or str(metadata.get("axis_label") or "")
+        self.plot_item.setLabel("bottom", axis_label)
+
+    def set_grid_style(self, alpha: float) -> None:
+        self.display_options.grid_alpha = max(0.0, min(1.0, float(alpha)))
+        self.set_grid_visible(self.display_options.show_grid)
+
+    def set_grid_visible(self, visible: bool) -> None:
+        self.display_options.show_grid = visible
+        alpha = self.display_options.grid_alpha if visible else 0.0
+        self.plot_item.showGrid(x=visible, y=visible, alpha=alpha)
+
+    def set_legend_visible(self, visible: bool) -> None:
+        self.display_options.show_legend = visible
+        self.legend.setVisible(visible)
         self._rebuild_legend()
-        self.reset_view()
-        return drawn_count
+
+    def set_antialias(self, enabled: bool) -> None:
+        self.display_options.antialias = enabled
+        pg.setConfigOptions(antialias=enabled)
+        self.refresh_curves(preserve_view=True)
+
+    def set_show_symbols(self, enabled: bool, symbol_size: int = 5) -> None:
+        self.display_options.default_show_symbols = enabled
+        self.display_options.default_symbol_size = symbol_size
+        self.refresh_curves(preserve_view=True)
 
     def set_curve_visible(self, curve_id: str, visible: bool) -> None:
         config = self.curve_configs.get(curve_id)
@@ -131,8 +250,10 @@ class CurvePlotWidget(QWidget):
 
         if "display_name" in style:
             config.display_name = str(style["display_name"])
+            config.name_is_custom = bool(style.get("name_is_custom", config.name_is_custom))
         if "line_width" in style:
             config.line_width = float(style["line_width"])
+            config.line_width_is_custom = bool(style.get("line_width_is_custom", True))
         if "color" in style and style["color"]:
             config.color = str(style["color"])
         if "show_symbols" in style:
@@ -141,50 +262,6 @@ class CurvePlotWidget(QWidget):
             config.symbol_size = int(style["symbol_size"])
 
         self._apply_item_style(item, config, *data)
-        self._rebuild_legend()
-
-    def set_grid_visible(self, visible: bool) -> None:
-        self.display_options.show_grid = visible
-        alpha = self.display_options.grid_alpha if visible else 0.0
-        self.plot_item.showGrid(x=visible, y=visible, alpha=alpha)
-
-    def set_legend_visible(self, visible: bool) -> None:
-        self.display_options.show_legend = visible
-        self.legend.setVisible(visible)
-        self._rebuild_legend()
-
-    def set_antialias(self, enabled: bool) -> None:
-        self.display_options.antialias = enabled
-        pg.setConfigOptions(antialias=enabled)
-        for curve_id, item in self.curve_items.items():
-            config = self.curve_configs[curve_id]
-            x_values, y_values = self.curve_data[curve_id]
-            self._apply_item_style(item, config, x_values, y_values)
-
-    def set_show_symbols(self, enabled: bool, symbol_size: int = 5) -> None:
-        self.display_options.default_show_symbols = enabled
-        self.display_options.default_symbol_size = symbol_size
-        for curve_id, item in self.curve_items.items():
-            config = self.curve_configs[curve_id]
-            config.show_symbols = enabled
-            config.symbol_size = symbol_size
-            x_values, y_values = self.curve_data[curve_id]
-            self._apply_item_style(item, config, x_values, y_values)
-        self._rebuild_legend()
-
-    def apply_display_options(self, display_options: PlotDisplayOptions) -> None:
-        self.display_options = display_options.normalized()
-        pg.setConfigOptions(antialias=self.display_options.antialias)
-        self.set_grid_visible(self.display_options.show_grid)
-        self.legend.setVisible(self.display_options.show_legend)
-        for curve_id, item in self.curve_items.items():
-            config = self.curve_configs[curve_id]
-            if config.show_symbols is None:
-                config.show_symbols = self.display_options.default_show_symbols
-            if config.symbol_size is None:
-                config.symbol_size = self.display_options.default_symbol_size
-            x_values, y_values = self.curve_data[curve_id]
-            self._apply_item_style(item, config, x_values, y_values)
         self._rebuild_legend()
 
     def export_png(self, path: str) -> None:
@@ -201,20 +278,105 @@ class CurvePlotWidget(QWidget):
     def has_visible_curves(self) -> bool:
         return any(config.visible for config in self.curve_configs.values())
 
-    def _prepare_curve_data(
-        self,
-        data_source: CurveDataSource,
-        curve: PlotCurveConfig,
-        max_points: int,
-    ) -> tuple[np.ndarray, np.ndarray] | None:
-        x_series = data_source.dataframe[curve.x_column]
-        y_series = pd.to_numeric(data_source.dataframe[curve.y_column], errors="coerce")
-        x_values = self._series_to_plot_x(x_series)
-        y_values = np.asarray(y_series.values, dtype=float)
-        x_ds, y_ds = downsample_min_max(x_values, y_values, max_points=max_points)
-        if len(x_ds) == 0:
+    def _build_payloads_from_source(self, data_source: CurveDataSource, view_config: PlotViewConfig) -> list[dict[str, Any]]:
+        payloads: list[dict[str, Any]] = []
+        for curve in view_config.curves:
+            if curve.x_column not in data_source.dataframe or curve.y_column not in data_source.dataframe:
+                continue
+            y_values = np.asarray(pd.to_numeric(data_source.dataframe[curve.y_column], errors="coerce").values, dtype=float)
+            payloads.append(
+                {
+                    "curve": curve,
+                    "x_raw_series": data_source.dataframe[curve.x_column],
+                    "y_values": y_values,
+                }
+            )
+        return payloads
+
+    def _render_payloads(self, preserve_view: bool = False, max_points: int | None = None) -> int:
+        view_range = self.capture_view_range() if preserve_view else None
+        self._remove_curve_items()
+        self.apply_display_options(self.display_options, refresh=False)
+
+        drawn_count = 0
+        first_axis_metadata: dict[str, Any] | None = None
+        point_limit = max_points or self.display_options.max_display_points
+        for index, payload in enumerate(self._last_curve_payloads):
+            curve: PlotCurveConfig = payload["curve"]
+            if not curve.color:
+                curve.color = self._color_for_index(index)
+            if not curve.line_width_is_custom:
+                curve.line_width = self.display_options.default_line_width
+            curve.show_symbols = self._curve_should_show_symbols()
+            curve.symbol_size = self.display_options.default_symbol_size
+
+            prepared = self._prepare_payload_data(payload, point_limit)
+            if prepared is None:
+                continue
+            x_ds, y_ds, axis_metadata = prepared
+            if first_axis_metadata is None:
+                first_axis_metadata = axis_metadata
+
+            item = self._create_plot_item(curve, x_ds, y_ds)
+            item.setVisible(curve.visible)
+            self.plot_item.addItem(item)
+            self.curve_items[curve.curve_id] = item
+            self.curve_configs[curve.curve_id] = curve
+            self.curve_data[curve.curve_id] = (x_ds, y_ds)
+            drawn_count += 1
+
+        self.last_x_axis_metadata = first_axis_metadata or {}
+        self._apply_x_axis_metadata(first_axis_metadata)
+        self._rebuild_legend()
+        if preserve_view and view_range:
+            self.restore_view_range(view_range)
+        else:
+            self.reset_view()
+        return drawn_count
+
+    def _prepare_payload_data(self, payload: dict[str, Any], max_points: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]] | None:
+        if "x_raw_series" in payload:
+            x_values, axis_metadata = convert_x_series_for_plot(payload["x_raw_series"], self.display_options.x_axis_mode)
+        else:
+            x_values = np.asarray(payload["x_values"], dtype=float)
+            axis_metadata = {
+                "is_datetime": False,
+                "x_axis_mode": X_AXIS_MODE_RAW,
+                "axis_label": self.display_options.x_axis_title or "X",
+                "unit": "",
+                "datetime_origin": "",
+                "warning": "",
+            }
+        y_values = np.asarray(payload["y_values"], dtype=float)
+        finite_x = np.isfinite(x_values)
+
+        if self.display_options.nan_policy == NAN_POLICY_CONNECT:
+            finite = finite_x & np.isfinite(y_values)
+            x_values = x_values[finite]
+            y_values = y_values[finite]
+            if len(x_values) == 0:
+                return None
+            x_ds, y_ds = downsample_min_max(x_values, y_values, max_points=max_points)
+            return x_ds, y_ds, axis_metadata
+
+        x_values = x_values[finite_x]
+        y_values = y_values[finite_x]
+        if len(x_values) == 0:
             return None
-        return x_ds, y_ds
+        if self.display_options.nan_policy == NAN_POLICY_BREAK and len(x_values) <= max_points:
+            return x_values.copy(), y_values.copy(), axis_metadata
+        finite_y = np.isfinite(y_values)
+        if not finite_y.any():
+            return None
+        x_ds, y_ds = downsample_min_max(x_values[finite_y], y_values[finite_y], max_points=max_points)
+        return x_ds, y_ds, axis_metadata
+
+    def _remove_curve_items(self) -> None:
+        for item in list(self.curve_items.values()):
+            self.plot_item.removeItem(item)
+        self.curve_items.clear()
+        self.curve_configs.clear()
+        self.curve_data.clear()
 
     def _create_plot_item(self, curve: PlotCurveConfig, x_values: np.ndarray, y_values: np.ndarray) -> pg.PlotDataItem:
         item = pg.PlotDataItem()
@@ -230,19 +392,22 @@ class CurvePlotWidget(QWidget):
     ) -> None:
         color = curve.color or DEFAULT_COLORS[0]
         line_width = curve.line_width or self.display_options.default_line_width
-        show_symbols = self.display_options.default_show_symbols if curve.show_symbols is None else curve.show_symbols
-        symbol_size = curve.symbol_size or self.display_options.default_symbol_size
-        pen = pg.mkPen(color=color, width=line_width)
+        show_line = self.display_options.draw_mode in {DRAW_MODE_LINE, DRAW_MODE_LINE_POINTS}
+        show_symbols = self.display_options.draw_mode in {DRAW_MODE_POINTS, DRAW_MODE_LINE_POINTS}
+        pen = pg.mkPen(color=color, width=line_width) if show_line else None
         item.setData(
             x_values,
             y_values,
             pen=pen,
             symbol="o" if show_symbols else None,
-            symbolSize=symbol_size if show_symbols else None,
+            symbolSize=self.display_options.default_symbol_size if show_symbols else None,
             symbolBrush=color if show_symbols else None,
             symbolPen=pg.mkPen(color=color, width=1) if show_symbols else None,
             name=curve.display_name,
         )
+
+    def _curve_should_show_symbols(self) -> bool:
+        return self.display_options.draw_mode in {DRAW_MODE_POINTS, DRAW_MODE_LINE_POINTS}
 
     def _clear_legend(self) -> None:
         try:
@@ -253,6 +418,7 @@ class CurvePlotWidget(QWidget):
 
     def _rebuild_legend(self) -> None:
         self._clear_legend()
+        self._apply_legend_options()
         if not self.display_options.show_legend:
             return
         for curve_id, item in self.curve_items.items():
@@ -260,21 +426,36 @@ class CurvePlotWidget(QWidget):
             if config is not None and config.visible:
                 self.legend.addItem(item, config.display_name or config.y_column)
 
-    def _series_to_plot_x(self, series: pd.Series) -> np.ndarray:
-        numeric_values = pd.to_numeric(series, errors="coerce")
-        numeric_ratio = float(numeric_values.notna().mean()) if len(series) else 0.0
-        if numeric_ratio >= 0.8:
-            return np.asarray(numeric_values.values, dtype=float)
+    def _apply_legend_options(self) -> None:
+        self.legend.setVisible(self.display_options.show_legend)
+        try:
+            self.legend.setLabelTextSize(f"{self.display_options.legend_font_size}pt")
+        except Exception:
+            pass
+        try:
+            self.legend.anchor(*self._legend_anchor())
+        except Exception:
+            pass
 
-        parsed_datetime = try_parse_datetime_series(series)
-        valid_mask = parsed_datetime.notna()
-        datetime_ratio = float(valid_mask.mean()) if len(series) else 0.0
-        if datetime_ratio >= 0.8:
-            x_values = np.full(len(parsed_datetime), np.nan, dtype=float)
-            x_values[np.asarray(valid_mask.values, dtype=bool)] = (
-                np.asarray(parsed_datetime.loc[valid_mask].astype("int64").values, dtype=float)
-                / 1_000_000_000.0
-            )
-            return x_values
+    def _legend_anchor(self):
+        if self.display_options.legend_position == LEGEND_TOP_LEFT:
+            return (0, 0), (0, 0), (10, 10)
+        if self.display_options.legend_position == LEGEND_BOTTOM_RIGHT:
+            return (1, 1), (1, 1), (-10, -10)
+        if self.display_options.legend_position == LEGEND_BOTTOM_LEFT:
+            return (0, 1), (0, 1), (10, -10)
+        return (1, 0), (1, 0), (-10, 10)
 
-        return np.asarray(numeric_values.values, dtype=float)
+    def _color_for_index(self, index: int) -> str:
+        if self.display_options.color_scheme == COLOR_SCHEME_HIGH_CONTRAST:
+            colors = HIGH_CONTRAST_COLORS
+        elif self.display_options.color_scheme == COLOR_SCHEME_SOFT:
+            colors = SOFT_COLORS
+        else:
+            colors = DEFAULT_COLORS
+        return colors[index % len(colors)]
+
+    def _visible_title(self, fallback: str) -> str:
+        if self.display_options.show_title:
+            return self.display_options.plot_title or fallback
+        return ""

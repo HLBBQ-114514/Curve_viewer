@@ -35,7 +35,7 @@ def test_time_convert_smoke() -> None:
     assert parsed.notna().all()
 
 
-def test_gui_smoke_constructs_core_widgets() -> None:
+def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     from curve_viewer.qt_bootstrap import configure_qt_plugin_paths
 
     configure_qt_plugin_paths()
@@ -48,7 +48,7 @@ def test_gui_smoke_constructs_core_widgets() -> None:
     from curve_viewer.ui.plot_widget import CurvePlotWidget
 
     app = QApplication.instance() or QApplication([])
-    main_window = MainWindow()
+    main_window = MainWindow(settings_path=tmp_path / "app_settings.ini")
     plot_widget = CurvePlotWidget()
     settings_dialog = PlotViewSettingsDialog()
     panel = CurveConfigPanel()
@@ -127,7 +127,7 @@ def test_settings_apply_refreshes_existing_plot_without_duplicate_items(tmp_path
     csv_path = tmp_path / "sample.csv"
     pd.DataFrame({"x": [0, 1, 2, 3], "y": [1.0, 2.0, 3.0, 4.0]}).to_csv(csv_path, index=False)
 
-    window = MainWindow()
+    window = MainWindow(settings_path=tmp_path / "app_settings.ini")
     assert window.load_file(str(csv_path)) is not None
     window.config_panel.x_combo.setCurrentText("x")
     for row in range(window.config_panel.y_list.count()):

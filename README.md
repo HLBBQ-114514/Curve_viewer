@@ -73,6 +73,16 @@ python -m curve_viewer.main
 - 后续如增加 CSV 导出，默认编码使用 `utf-8-sig`。
 - 测试不依赖终端中文显示；legacy 中文 alias 测试使用 Unicode escape 表达。
 
+## 设置文件
+
+- 本项目使用项目根目录下的 `app_settings.ini` 保存应用级本地设置。
+- 当前保存内容包括绘图视图设置、窗口尺寸、窗口最大化状态、最近导入目录和最近导出目录。
+- 当前还保存 CSV 导入编码顺序和后续日志配置预留字段。
+- `app_settings.ini` 不保存 DataFrame、原始数据点、曲线 payload、导入文件内容或 PNG 内容。
+- 配置文件中程序选项保存稳定英文 key，不保存中文 label。
+- `app_settings.ini` 属于本地用户配置，已加入 `.gitignore`，不建议提交到 Git。
+- 字段、默认值、schema version 和合法 key 详见 [docs/settings_ini.md](docs/settings_ini.md)。
+
 ## 后续规划
 
 - Excel 多 sheet 选择流程。

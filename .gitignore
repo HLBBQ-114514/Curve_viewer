@@ -26,6 +26,10 @@ Thumbs.db
 # Logs
 *.log
 
+# Local application settings
+app_settings.ini
+*.local.ini
+
 # Build / packaging
 build/
 dist/

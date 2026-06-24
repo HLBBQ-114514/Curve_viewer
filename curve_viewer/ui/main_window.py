@@ -31,19 +31,22 @@ from curve_viewer.core.plot_enums import (
     DRAW_MODE_POINTS,
 )
 from curve_viewer.core.session import CurveViewerSession
+from curve_viewer.core.settings_manager import AppSettings, load_app_settings, save_app_settings
 from curve_viewer.ui.curve_config_panel import CurveConfigPanel
 from curve_viewer.ui.plot_view_settings_dialog import PlotViewSettingsDialog
 from curve_viewer.ui.plot_widget import DEFAULT_COLORS, HIGH_CONTRAST_COLORS, SOFT_COLORS, CurvePlotWidget
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, settings_path: Path | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Curve Viewer")
-        self.resize(1280, 760)
+        self._settings_path = settings_path
+        self.app_settings: AppSettings = load_app_settings(settings_path)
+        self.resize(self.app_settings.window_width, self.app_settings.window_height)
 
         self.session = CurveViewerSession()
-        self.display_options = PlotDisplayOptions()
+        self.display_options = self.app_settings.plot_display.normalized()
         self.settings_dialog: PlotViewSettingsDialog | None = None
         self.current_view_config: PlotViewConfig | None = None
         self._current_curve_payloads: list[dict] = []
@@ -55,6 +58,8 @@ class MainWindow(QMainWindow):
 
         self._build_toolbar()
         self._build_layout()
+        if self.app_settings.window_maximized:
+            self.setWindowState(self.windowState() | Qt.WindowMaximized)
         self.setStatusBar(QStatusBar(self))
         self.statusBar().showMessage("就绪")
 
@@ -62,7 +67,7 @@ class MainWindow(QMainWindow):
         self.config_panel.curve_visibility_changed.connect(self.on_curve_visibility_changed)
         self.config_panel.curve_name_changed.connect(self.on_curve_name_changed)
         self.config_panel.curve_style_changed.connect(self.on_curve_style_changed)
-        self.apply_plot_display_options(self.display_options, refresh_current_plot=False)
+        self.apply_plot_display_options(self.display_options, refresh_current_plot=False, save_settings=False)
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Main Toolbar", self)
@@ -146,7 +151,12 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(splitter)
 
     def import_csv_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "导入 CSV", "", "CSV Files (*.csv);;All Files (*.*)")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "导入 CSV",
+            self._existing_dir_or_empty(self.app_settings.recent_import_dir),
+            "CSV Files (*.csv);;All Files (*.*)",
+        )
         if path:
             self.load_file(path)
 
@@ -154,7 +164,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(
             self,
             "导入 Excel",
-            "",
+            self._existing_dir_or_empty(self.app_settings.recent_import_dir),
             "Excel Files (*.xlsx *.xlsm *.xls);;All Files (*.*)",
         )
         if path:
@@ -172,6 +182,8 @@ class MainWindow(QMainWindow):
 
         self.session.add_data_source(data_source)
         self._add_data_source_item(data_source)
+        self.app_settings.recent_import_dir = str(Path(path).resolve().parent)
+        self._save_app_settings()
         rows, columns = data_source.dataframe.shape
         self.statusBar().showMessage(f"已导入 {data_source.file_name}: {rows} 行, {columns} 列")
         return data_source
@@ -181,7 +193,7 @@ class MainWindow(QMainWindow):
         suffix = file_path.suffix.lower()
 
         if suffix == ".csv":
-            dataframe = load_csv(str(file_path))
+            dataframe = load_csv(str(file_path), encodings=self.app_settings.csv_encoding_order)
             file_type = "csv"
             sheet_name = None
         elif suffix in {".xlsx", ".xlsm", ".xls"}:
@@ -316,9 +328,15 @@ class MainWindow(QMainWindow):
     def get_current_plot_display_options(self) -> PlotDisplayOptions:
         return self.display_options.normalized()
 
-    def apply_plot_display_options(self, options: PlotDisplayOptions, refresh_current_plot: bool = True) -> None:
+    def apply_plot_display_options(
+        self,
+        options: PlotDisplayOptions,
+        refresh_current_plot: bool = True,
+        save_settings: bool = True,
+    ) -> None:
         previous_options = self.display_options
         self.display_options = options.normalized()
+        self.app_settings.plot_display = replace(self.display_options)
         self._sync_current_curve_configs_for_options(previous_options)
         self.plot_widget.apply_display_options(self.display_options, refresh=False)
         self.sync_toolbar_from_display_options(self.display_options)
@@ -329,6 +347,8 @@ class MainWindow(QMainWindow):
         if refresh_current_plot:
             self.refresh_current_plot(preserve_view=True)
             self.statusBar().showMessage(self._x_axis_warning() or "绘图视图设置已应用")
+        if save_settings:
+            self._save_app_settings()
 
     def refresh_current_plot(self, preserve_view: bool = True) -> None:
         if not self._current_curve_payloads:
@@ -489,7 +509,9 @@ class MainWindow(QMainWindow):
 
         data_source = self.current_data_source()
         default_name = f"{Path(data_source.file_name).stem}.png" if data_source else "curve_view.png"
-        path, _ = QFileDialog.getSaveFileName(self, "导出 PNG", default_name, "PNG Files (*.png)")
+        default_dir = self._existing_dir_or_empty(self.app_settings.recent_export_dir)
+        default_path = str(Path(default_dir) / default_name) if default_dir else default_name
+        path, _ = QFileDialog.getSaveFileName(self, "导出 PNG", default_path, "PNG Files (*.png)")
         if not path:
             return
         if not path.lower().endswith(".png"):
@@ -502,4 +524,27 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("导出 PNG 失败")
             return
 
+        self.app_settings.recent_export_dir = str(Path(path).resolve().parent)
+        self._save_app_settings()
         self.statusBar().showMessage(f"已导出 PNG: {path}")
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        size = self.size()
+        self.app_settings.window_width = int(size.width())
+        self.app_settings.window_height = int(size.height())
+        self.app_settings.window_maximized = bool(self.isMaximized())
+        self.app_settings.plot_display = replace(self.display_options)
+        self._save_app_settings()
+        super().closeEvent(event)
+
+    def _save_app_settings(self) -> None:
+        try:
+            save_app_settings(self.app_settings, self._settings_path)
+        except Exception:
+            pass
+
+    def _existing_dir_or_empty(self, path: str) -> str:
+        if not path:
+            return ""
+        directory = Path(path)
+        return str(directory) if directory.exists() and directory.is_dir() else ""

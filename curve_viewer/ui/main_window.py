@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from PyQt5.QtCore import QSignalBlocker, Qt
+from PyQt5.QtCore import QSignalBlocker, QThread, Qt
 from PyQt5.QtWidgets import (
     QAction,
     QFileDialog,
@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QProgressDialog,
     QSplitter,
     QStatusBar,
     QToolBar,
@@ -33,6 +34,7 @@ from curve_viewer.core.plot_enums import (
 from curve_viewer.core.session import CurveViewerSession
 from curve_viewer.core.settings_manager import AppSettings, load_app_settings, save_app_settings
 from curve_viewer.ui.curve_config_panel import CurveConfigPanel
+from curve_viewer.ui.import_worker import ImportRequest, ImportWorker
 from curve_viewer.ui.plot_view_settings_dialog import PlotViewSettingsDialog
 from curve_viewer.ui.plot_widget import DEFAULT_COLORS, HIGH_CONTRAST_COLORS, SOFT_COLORS, CurvePlotWidget
 
@@ -51,6 +53,10 @@ class MainWindow(QMainWindow):
         self.current_view_config: PlotViewConfig | None = None
         self._current_curve_payloads: list[dict] = []
         self._current_curve_configs: dict[str, PlotCurveConfig] = {}
+        self._import_thread: QThread | None = None
+        self._import_worker: ImportWorker | None = None
+        self._import_progress_dialog: QProgressDialog | None = None
+        self._last_import_traceback = ""
 
         self.source_list = QListWidget()
         self.plot_widget = CurvePlotWidget()
@@ -158,7 +164,7 @@ class MainWindow(QMainWindow):
             "CSV Files (*.csv);;All Files (*.*)",
         )
         if path:
-            self.load_file(path)
+            self.start_import_file(path, "csv")
 
     def import_excel_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -168,7 +174,52 @@ class MainWindow(QMainWindow):
             "Excel Files (*.xlsx *.xlsm *.xls);;All Files (*.*)",
         )
         if path:
-            self.load_file(path)
+            self.start_import_file(path, "excel")
+
+    def start_import_file(self, path: str, file_type: str | None = None) -> None:
+        if self._import_thread is not None:
+            self.statusBar().showMessage("已有导入任务正在执行")
+            return
+
+        resolved_type = file_type or self._guess_file_type(path)
+        request = ImportRequest(
+            file_path=path,
+            file_type=resolved_type,
+            csv_encoding_order=self.app_settings.csv_encoding_order,
+        )
+        thread = QThread(self)
+        worker = ImportWorker(request)
+        worker.moveToThread(thread)
+
+        self._import_thread = thread
+        self._import_worker = worker
+        self._last_import_traceback = ""
+        self._set_import_actions_enabled(False)
+        self._show_import_progress(path)
+
+        thread.started.connect(worker.run)
+        worker.started.connect(self._on_import_started)
+        worker.progress.connect(self._on_import_progress)
+        worker.finished.connect(self._on_import_finished)
+        worker.failed.connect(self._on_import_failed)
+        worker.cancelled.connect(self._on_import_cancelled)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.cancelled.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        worker.cancelled.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._on_import_thread_finished)
+        thread.start()
+
+    def _guess_file_type(self, path: str) -> str:
+        suffix = Path(path).suffix.lower()
+        if suffix == ".csv":
+            return "csv"
+        if suffix in {".xlsx", ".xlsm", ".xls"}:
+            return "excel"
+        raise ValueError(f"Unsupported file type: {suffix or path}")
 
     def load_file(self, path: str, show_errors: bool = True) -> CurveDataSource | None:
         try:
@@ -187,6 +238,77 @@ class MainWindow(QMainWindow):
         rows, columns = data_source.dataframe.shape
         self.statusBar().showMessage(f"已导入 {data_source.file_name}: {rows} 行, {columns} 列")
         return data_source
+
+    def _on_import_started(self, path: str) -> None:
+        self.statusBar().showMessage(f"开始导入 {Path(path).name}")
+
+    def _on_import_progress(self, message: str) -> None:
+        self.statusBar().showMessage(message)
+        if self._import_progress_dialog is not None:
+            self._import_progress_dialog.setLabelText(message)
+
+    def _on_import_finished(self, data_source: CurveDataSource) -> None:
+        self.session.add_data_source(data_source)
+        self._add_data_source_item(data_source)
+        self.app_settings.recent_import_dir = str(Path(data_source.file_path).resolve().parent)
+        self._save_app_settings()
+        rows, columns = data_source.dataframe.shape
+        self.statusBar().showMessage(f"已导入 {data_source.file_name}: {rows} 行, {columns} 列")
+        self._close_import_progress()
+        self._set_import_actions_enabled(True)
+
+    def _on_import_failed(self, summary: str, details: str) -> None:
+        self._last_import_traceback = details
+        print(details)
+        self.statusBar().showMessage(f"导入失败: {summary}")
+        self._close_import_progress()
+        self._set_import_actions_enabled(True)
+        QMessageBox.warning(self, "导入失败", f"导入失败: {summary}")
+
+    def _on_import_cancelled(self) -> None:
+        self.statusBar().showMessage("已取消导入")
+        self._close_import_progress()
+        self._set_import_actions_enabled(True)
+
+    def _on_import_thread_finished(self) -> None:
+        self._import_thread = None
+        self._import_worker = None
+
+    def _show_import_progress(self, path: str) -> None:
+        dialog = QProgressDialog("正在导入，请稍候...", "取消", 0, 0, self)
+        dialog.setWindowTitle("导入数据")
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._cancel_import)
+        dialog.setLabelText(f"正在导入 {Path(path).name}...")
+        dialog.show()
+        self._import_progress_dialog = dialog
+
+    def _close_import_progress(self) -> None:
+        if self._import_progress_dialog is not None:
+            try:
+                self._import_progress_dialog.canceled.disconnect(self._cancel_import)
+            except TypeError:
+                pass
+            self._import_progress_dialog.close()
+            self._import_progress_dialog.deleteLater()
+            self._import_progress_dialog = None
+
+    def _cancel_import(self) -> None:
+        if self._import_worker is not None:
+            # pandas.read_excel/read_csv cannot be interrupted immediately.
+            # The worker checks this flag between import phases.
+            self._import_worker.cancel()
+        if self._import_progress_dialog is not None:
+            self._import_progress_dialog.setLabelText("正在取消导入...")
+        self.statusBar().showMessage("正在取消导入...")
+
+    def _set_import_actions_enabled(self, enabled: bool) -> None:
+        self.import_csv_action.setEnabled(enabled)
+        self.import_excel_action.setEnabled(enabled)
+        self.plot_action.setEnabled(enabled)
 
     def _load_data_source(self, path: str) -> CurveDataSource:
         file_path = Path(path)
@@ -529,6 +651,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"已导出 PNG: {path}")
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self._import_thread is not None:
+            self._cancel_import()
+            QMessageBox.information(self, "正在导入", "导入任务仍在执行，已请求取消。请等待导入结束后再关闭窗口。")
+            event.ignore()
+            return
         size = self.size()
         self.app_settings.window_width = int(size.width())
         self.app_settings.window_height = int(size.height())

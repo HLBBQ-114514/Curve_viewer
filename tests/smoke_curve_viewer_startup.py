@@ -77,6 +77,11 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert hasattr(panel, "curve_visibility_changed")
     assert hasattr(panel, "curve_name_changed")
     assert hasattr(panel, "curve_style_changed")
+    assert hasattr(main_window, "start_import_file")
+    assert hasattr(main_window, "_set_import_actions_enabled")
+    assert hasattr(main_window, "_cancel_import")
+    main_window._set_import_actions_enabled(False)
+    main_window._set_import_actions_enabled(True)
     assert settings_dialog.tabs.count() == 3
     assert settings_dialog.draw_mode_combo.currentData() in enums.VALID_DRAW_MODES
     assert settings_dialog.background_mode_combo.currentData() in enums.VALID_BACKGROUND_MODES

@@ -86,6 +86,19 @@ python -m curve_viewer.main
 - `app_settings.ini` 属于本地用户配置，已加入 `.gitignore`，不建议提交到 Git。
 - 字段、默认值、schema version 和合法 key 详见 [docs/settings_ini.md](docs/settings_ini.md)。
 
+
+## 曲线图浏览器
+
+- 主窗口中间绘图区支持浏览器式多图页，每个图页对应一个独立曲线图。
+- 每个图页独立保存当前数据源引用、X/Y 列选择、绘图视图设置、曲线配置、显示/隐藏状态和缩放视图状态。
+- 原始 DataSource 仍由全局 session 统一管理，多个图页只保存 `source_id`，不会复制 DataFrame 或原始数据点。
+- 关闭图页只删除该图页配置和图元，不删除已导入数据源。
+- PNG 导出、绘图设置、曲线显示/隐藏和样式修改均作用于当前激活图页。
+- 当前图页支持 X 轴区间选择，并可基于所选区间生成新的曲线图页。
+- 区间新图页继承原图页的 X/Y 列、曲线样式和绘图设置，仍只引用原始数据源，不复制 DataFrame。
+- 区间筛选基于原始 DataFrame 的 X 列转换结果完成，不使用抽稀后的显示点。
+- 后续 CSV / Excel 区间导出、多文件对比会基于该多图页框架继续扩展。
+
 ## 后续规划
 
 - Excel 多 sheet 选择流程。

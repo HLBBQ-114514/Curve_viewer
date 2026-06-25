@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+from curve_viewer.core.curve_config import PlotCurveConfig, PlotViewConfig
+
+
+def test_plot_browser_widget_manages_tabs_without_dataframes() -> None:
+    from curve_viewer.qt_bootstrap import configure_qt_plugin_paths
+
+    configure_qt_plugin_paths()
+
+    from PyQt5.QtWidgets import QApplication
+
+    from curve_viewer.ui.plot_browser_widget import PlotBrowserWidget
+
+    app = QApplication.instance() or QApplication([])
+    browser = PlotBrowserWidget()
+
+    assert browser.count() == 1
+    first = browser.current_plot_page()
+    assert first is not None
+    first_id = first.view_id
+
+    second = browser.add_plot_view(title="Plot 2")
+    assert browser.count() == 2
+    assert second.view_id != first_id
+
+    browser.close_plot_view(first_id)
+    assert browser.count() == 1
+    assert browser.current_view_id() == second.view_id
+
+    browser.close_current_view()
+    assert browser.count() == 1
+    assert browser.current_plot_page() is not None
+
+    browser.close()
+    assert app is not None
+
+
+def test_duplicate_plot_page_copies_view_config_not_dataframe() -> None:
+    from curve_viewer.qt_bootstrap import configure_qt_plugin_paths
+
+    configure_qt_plugin_paths()
+
+    from PyQt5.QtWidgets import QApplication
+
+    from curve_viewer.ui.plot_browser_widget import PlotBrowserWidget
+
+    app = QApplication.instance() or QApplication([])
+    browser = PlotBrowserWidget()
+    page = browser.current_plot_page()
+    assert page is not None
+
+    curve = PlotCurveConfig(source_id="source-1", x_column="x", y_column="y", display_name="y")
+    page.set_view_config(PlotViewConfig(view_id=page.view_id, title="Plot 1", curves=[curve]))
+    page.current_source_id = "source-1"
+    page.x_column = "x"
+    page.y_columns = ["y"]
+
+    duplicate = browser.duplicate_current_view()
+
+    assert duplicate is not None
+    assert duplicate.view_id != page.view_id
+    assert duplicate.current_view_config is not page.current_view_config
+    assert duplicate.current_view_config is not None
+    assert duplicate.current_view_config.curves[0].source_id == "source-1"
+    assert not hasattr(duplicate, "dataframe")
+
+    browser.close()
+    assert app is not None

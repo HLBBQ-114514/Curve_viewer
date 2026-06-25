@@ -34,6 +34,8 @@ def _request(options: PlotDisplayOptions, point_count: int = 200) -> PlotPrepare
         y_columns=["y"],
         curve_configs={curve.curve_id: curve},
         display_options=options,
+        view_id="view-1",
+        request_id="request-1",
     )
 
 
@@ -44,6 +46,8 @@ def test_plot_prepare_request_can_be_created() -> None:
     assert request.source_id == "source-1"
     assert request.x_column == "x"
     assert request.y_columns == ["y"]
+    assert request.view_id == "view-1"
+    assert request.request_id == "request-1"
 
 
 def test_plot_prepare_worker_can_be_constructed_without_starting_thread() -> None:
@@ -62,6 +66,8 @@ def test_prepare_plot_data_raw_mode_and_downsample_limit() -> None:
     result = prepare_plot_data(_request(options, point_count=2000))
 
     assert result.curve_count == 1
+    assert result.view_id == "view-1"
+    assert result.request_id == "request-1"
     assert result.raw_point_count == 2000
     assert result.displayed_point_count <= 1000
     assert result.curves[0].displayed_point_count <= 1000
@@ -88,3 +94,5 @@ def test_prepare_plot_data_does_not_require_ui_objects() -> None:
     assert result.curves
     assert progress_messages
     assert any("X" in message for message in progress_messages)
+
+

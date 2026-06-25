@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 from PyQt5.QtCore import QSignalBlocker, QThread, Qt
 from PyQt5.QtWidgets import (
     QAction,
     QFileDialog,
+    QInputDialog,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -35,9 +37,11 @@ from curve_viewer.core.session import CurveViewerSession
 from curve_viewer.core.settings_manager import AppSettings, load_app_settings, save_app_settings
 from curve_viewer.ui.curve_config_panel import CurveConfigPanel
 from curve_viewer.ui.import_worker import ImportRequest, ImportWorker
+from curve_viewer.ui.plot_browser_widget import PlotBrowserWidget
 from curve_viewer.ui.plot_prepare_worker import PlotPrepareRequest, PlotPrepareWorker
+from curve_viewer.ui.plot_tab_page import PlotTabPage
 from curve_viewer.ui.plot_view_settings_dialog import PlotViewSettingsDialog
-from curve_viewer.ui.plot_widget import DEFAULT_COLORS, HIGH_CONTRAST_COLORS, SOFT_COLORS, CurvePlotWidget
+from curve_viewer.ui.plot_widget import DEFAULT_COLORS, HIGH_CONTRAST_COLORS, SOFT_COLORS
 
 
 class MainWindow(QMainWindow):
@@ -64,7 +68,8 @@ class MainWindow(QMainWindow):
         self._last_plot_prepare_traceback = ""
 
         self.source_list = QListWidget()
-        self.plot_widget = CurvePlotWidget()
+        self.plot_browser = PlotBrowserWidget(self.display_options)
+        self.plot_widget = self.current_plot_page().plot_widget
         self.config_panel = CurveConfigPanel()
 
         self._build_toolbar()
@@ -75,10 +80,13 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("就绪")
 
         self.source_list.currentItemChanged.connect(self._on_source_changed)
+        self.plot_browser.current_page_changed.connect(self._on_plot_page_changed)
+        self.plot_browser.page_closed.connect(self._on_plot_page_closed)
         self.config_panel.curve_visibility_changed.connect(self.on_curve_visibility_changed)
         self.config_panel.curve_name_changed.connect(self.on_curve_name_changed)
         self.config_panel.curve_style_changed.connect(self.on_curve_style_changed)
         self.apply_plot_display_options(self.display_options, refresh_current_plot=False, save_settings=False)
+        self._on_plot_page_changed(self.current_plot_page())
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Main Toolbar", self)
@@ -95,12 +103,30 @@ class MainWindow(QMainWindow):
 
         toolbar.addSeparator()
 
+        self.new_plot_action = QAction("???", self)
+        self.new_plot_action.triggered.connect(self.new_plot_view)
+        toolbar.addAction(self.new_plot_action)
+
+        self.duplicate_plot_action = QAction("???", self)
+        self.duplicate_plot_action.triggered.connect(self.duplicate_current_plot_view)
+        toolbar.addAction(self.duplicate_plot_action)
+
+        self.rename_plot_action = QAction("????", self)
+        self.rename_plot_action.triggered.connect(self.rename_current_plot_view)
+        toolbar.addAction(self.rename_plot_action)
+
+        self.close_plot_tab_action = QAction("???", self)
+        self.close_plot_tab_action.triggered.connect(self.close_current_plot_view)
+        toolbar.addAction(self.close_plot_tab_action)
+
+        toolbar.addSeparator()
+
         self.plot_action = QAction("绘图", self)
         self.plot_action.triggered.connect(self.plot_current_source)
         toolbar.addAction(self.plot_action)
 
         self.full_view_action = QAction("全图", self)
-        self.full_view_action.triggered.connect(self.plot_widget.reset_view)
+        self.full_view_action.triggered.connect(self.reset_current_view)
         toolbar.addAction(self.full_view_action)
 
         self.show_grid_action = QAction("显示网格", self)
@@ -153,13 +179,113 @@ class MainWindow(QMainWindow):
         self.config_panel.setMinimumWidth(380)
 
         splitter.addWidget(self.source_list)
-        splitter.addWidget(self.plot_widget)
+        splitter.addWidget(self.plot_browser)
         splitter.addWidget(self.config_panel)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 0)
 
         self.setCentralWidget(splitter)
+
+    def current_plot_page(self) -> PlotTabPage:
+        page = self.plot_browser.current_plot_page()
+        if page is None:
+            page = self.plot_browser.add_plot_view(make_current=True)
+        return page
+
+    def reset_current_view(self) -> None:
+        self.current_plot_page().plot_widget.reset_view()
+
+    def new_plot_view(self) -> None:
+        page = self.plot_browser.add_plot_view(display_options=replace(self.display_options), make_current=True)
+        page.set_display_options(self.display_options)
+        self.statusBar().showMessage(f"已新建图页: {page.title}")
+
+    def duplicate_current_plot_view(self) -> None:
+        page = self.plot_browser.duplicate_current_view()
+        if page is None:
+            return
+        self.session.add_view(page.current_view_config, make_active=True) if page.current_view_config else None
+        self._on_plot_page_changed(page)
+        if page.current_view_config and page.current_source_id:
+            data_source = self.session.get_data_source(page.current_source_id)
+            if data_source is not None:
+                self.start_plot_prepare(data_source, page.current_view_config, preserve_view=False, page=page)
+        self.statusBar().showMessage(f"已复制图页: {page.title}")
+
+    def rename_current_plot_view(self) -> None:
+        page = self.current_plot_page()
+        title, ok = QInputDialog.getText(self, "重命名图页", "图页名称", text=page.title)
+        if ok and title.strip():
+            self.plot_browser.rename_current_view(title.strip())
+            self.statusBar().showMessage(f"已重命名图页: {title.strip()}")
+
+    def close_current_plot_view(self) -> None:
+        page = self.current_plot_page()
+        if self._plot_prepare_worker is not None and page.last_request_id:
+            self._cancel_plot_prepare()
+            page.last_request_id = ""
+        self.plot_browser.close_current_view()
+        self.statusBar().showMessage("已关闭图页")
+
+    def _on_plot_page_closed(self, view_id: str) -> None:
+        if view_id:
+            self.session.views.pop(view_id, None)
+            if self.session.active_view_id == view_id:
+                self.session.active_view_id = None
+
+    def _on_plot_page_changed(self, page: PlotTabPage | None) -> None:
+        if page is None:
+            return
+        self.plot_widget = page.plot_widget
+        self.display_options = page.display_options.normalized()
+        self.current_view_config = page.current_view_config
+        self._current_curve_payloads = []
+        self._current_curve_configs = (
+            {curve.curve_id: curve for curve in page.current_view_config.curves}
+            if page.current_view_config is not None
+            else {}
+        )
+        self.session.active_view_id = page.view_id if page.current_view_config is not None else None
+        self._sync_source_and_config_panel_from_page(page)
+        self.sync_toolbar_from_display_options(self.display_options)
+        if self.settings_dialog is not None:
+            self.settings_dialog.set_display_options(self.display_options)
+        self.statusBar().showMessage(f"当前图页: {page.title}")
+
+    def _sync_source_and_config_panel_from_page(self, page: PlotTabPage) -> None:
+        if page.current_source_id:
+            self._select_source_item(page.current_source_id)
+            data_source = self.session.get_data_source(page.current_source_id)
+        else:
+            data_source = self.current_data_source()
+        self.config_panel.set_data_source(data_source)
+        if data_source is not None and page.x_column:
+            self._set_column_selection(page.x_column, page.y_columns)
+        if page.current_view_config is not None:
+            self.config_panel.update_curve_table(page.current_view_config.curves)
+        else:
+            self.config_panel.clear_curve_table()
+
+    def _select_source_item(self, source_id: str) -> None:
+        blocker = QSignalBlocker(self.source_list)
+        try:
+            for row in range(self.source_list.count()):
+                item = self.source_list.item(row)
+                if str(item.data(Qt.UserRole)) == source_id:
+                    self.source_list.setCurrentItem(item)
+                    return
+        finally:
+            del blocker
+
+    def _set_column_selection(self, x_column: str, y_columns: list[str]) -> None:
+        x_index = self.config_panel.x_combo.findText(x_column)
+        if x_index >= 0:
+            self.config_panel.x_combo.setCurrentIndex(x_index)
+        selected_y = set(y_columns)
+        for row in range(self.config_panel.y_list.count()):
+            item = self.config_panel.y_list.item(row)
+            item.setSelected(str(item.data(Qt.UserRole)) in selected_y)
 
     def import_csv_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -358,7 +484,6 @@ class MainWindow(QMainWindow):
         source_id = str(current.data(Qt.UserRole))
         data_source = self.session.get_data_source(source_id)
         self.config_panel.set_data_source(data_source)
-        self.clear_current_plot(update_status=False)
         if data_source is not None:
             rows, columns = data_source.dataframe.shape
             self.statusBar().showMessage(f"当前数据源 {data_source.file_name}: {rows} 行, {columns} 列")
@@ -371,6 +496,7 @@ class MainWindow(QMainWindow):
         return self.session.get_data_source(str(source_id))
 
     def plot_current_source(self) -> None:
+        page = self.current_plot_page()
         data_source = self.current_data_source()
         if data_source is None:
             self.statusBar().showMessage("请先导入并选择数据源")
@@ -384,16 +510,21 @@ class MainWindow(QMainWindow):
 
         curves = self._build_curve_configs(data_source, x_column, y_columns)
         view_config = PlotViewConfig(
+            view_id=page.view_id,
             title=data_source.file_name,
             curves=curves,
-            display_options=replace(self.display_options),
+            display_options=replace(page.display_options),
         )
 
         self.session.add_view(view_config)
+        page.title = view_config.title
+        page.set_view_config(view_config)
+        self.plot_browser.setTabText(self.plot_browser.currentIndex(), page.title)
         self.current_view_config = view_config
+        self.display_options = page.display_options.normalized()
         self._current_curve_configs = {curve.curve_id: curve for curve in curves}
         self.config_panel.update_curve_table(curves)
-        self.start_plot_prepare(data_source, view_config, preserve_view=False)
+        self.start_plot_prepare(data_source, view_config, preserve_view=False, page=page)
 
     def _build_curve_configs(self, data_source: CurveDataSource, x_column: str, y_columns: list[str]) -> list[PlotCurveConfig]:
         names: dict[str, int] = {}
@@ -424,6 +555,7 @@ class MainWindow(QMainWindow):
         data_source: CurveDataSource,
         view_config: PlotViewConfig,
         preserve_view: bool = False,
+        page: PlotTabPage | None = None,
     ) -> None:
         if self._plot_prepare_thread is not None:
             self.statusBar().showMessage("当前正在准备绘图数据")
@@ -432,6 +564,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("已有导入任务正在执行")
             return
 
+        target_page = page or self.current_plot_page()
+        request_id = uuid4().hex
+        target_page.last_request_id = request_id
+        target_page.display_options = target_page.display_options.normalized()
+
         request = PlotPrepareRequest(
             source_id=data_source.source_id,
             file_name=data_source.file_name,
@@ -439,7 +576,9 @@ class MainWindow(QMainWindow):
             x_column=view_config.curves[0].x_column if view_config.curves else "",
             y_columns=[curve.y_column for curve in view_config.curves],
             curve_configs={curve.curve_id: curve for curve in view_config.curves},
-            display_options=replace(self.display_options),
+            display_options=replace(target_page.display_options),
+            view_id=target_page.view_id,
+            request_id=request_id,
         )
         thread = QThread(self)
         worker = PlotPrepareWorker(request)
@@ -475,22 +614,38 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
 
     def _on_plot_prepare_finished(self, result) -> None:
-        self.statusBar().showMessage("正在绘制曲线...")
-        self.plot_widget.plot_prepared_curves(
+        page = self.plot_browser.get_plot_page(result.view_id)
+        if page is None:
+            self.statusBar().showMessage("?????????????")
+            self._set_plot_prepare_actions_enabled(True)
+            return
+        if result.request_id and page.last_request_id != result.request_id:
+            self.statusBar().showMessage("?????????????")
+            self._set_plot_prepare_actions_enabled(True)
+            return
+
+        self.statusBar().showMessage("??????...")
+        page.plot_widget.plot_prepared_curves(
             result,
-            display_options=self.display_options,
+            display_options=page.display_options,
             preserve_view=self._plot_prepare_preserve_view,
         )
-        self._current_curve_payloads = list(result.curves)
-        if self.current_view_config is not None:
-            self._current_curve_configs = {curve.curve_id: curve for curve in self.current_view_config.curves}
-            self.config_panel.update_curve_table(self.current_view_config.curves)
+        page.capture_view_range()
+        page.dirty = False
+        self._current_curve_payloads = list(result.curves) if page is self.current_plot_page() else []
+        if page is self.current_plot_page():
+            self.plot_widget = page.plot_widget
+            self.display_options = page.display_options.normalized()
+            self.current_view_config = page.current_view_config
+            if page.current_view_config is not None:
+                self._current_curve_configs = {curve.curve_id: curve for curve in page.current_view_config.curves}
+                self.config_panel.update_curve_table(page.current_view_config.curves)
 
-        warning = self._x_axis_warning()
+        warning = self._x_axis_warning(page)
         summary = (
-            f"绘图完成：{result.curve_count} 条曲线，"
-            f"原始 {result.raw_point_count} 点，显示 {result.displayed_point_count} 点，"
-            f"用时 {result.elapsed_seconds:.2f} s"
+            f"?????{result.curve_count} ????"
+            f"?? {result.raw_point_count} ???? {result.displayed_point_count} ??"
+            f"?? {result.elapsed_seconds:.2f} s"
         )
         self.statusBar().showMessage(warning or summary)
         self._set_plot_prepare_actions_enabled(True)
@@ -523,6 +678,10 @@ class MainWindow(QMainWindow):
         self.clear_current_file_action.setEnabled(enabled)
         self.clear_all_action.setEnabled(enabled)
         self.settings_action.setEnabled(enabled)
+        self.new_plot_action.setEnabled(enabled)
+        self.duplicate_plot_action.setEnabled(enabled)
+        self.rename_plot_action.setEnabled(enabled)
+        self.close_plot_tab_action.setEnabled(enabled)
 
     def _format_curve_name(self, file_name: str, x_column: str, y_column: str) -> str:
         if self.display_options.curve_name_format == CURVE_NAME_Y_ONLY:
@@ -555,7 +714,7 @@ class MainWindow(QMainWindow):
         self.settings_dialog = None
 
     def get_current_plot_display_options(self) -> PlotDisplayOptions:
-        return self.display_options.normalized()
+        return self.current_plot_page().display_options.normalized()
 
     def apply_plot_display_options(
         self,
@@ -563,35 +722,37 @@ class MainWindow(QMainWindow):
         refresh_current_plot: bool = True,
         save_settings: bool = True,
     ) -> None:
-        previous_options = self.display_options
-        self.display_options = options.normalized()
+        page = self.current_plot_page()
+        previous_options = page.display_options
+        page.set_display_options(options.normalized())
+        self.display_options = page.display_options.normalized()
         self.app_settings.plot_display = replace(self.display_options)
+        self.current_view_config = page.current_view_config
         self._sync_current_curve_configs_for_options(previous_options)
-        self.plot_widget.apply_display_options(self.display_options, refresh=False)
         self.sync_toolbar_from_display_options(self.display_options)
-        if self.current_view_config is not None:
-            self.current_view_config.display_options = replace(self.display_options)
         if self.settings_dialog is not None:
             self.settings_dialog.set_display_options(self.display_options)
         if refresh_current_plot:
             if not self.refresh_current_plot(preserve_view=True):
-                self.statusBar().showMessage("绘图视图设置已保存，将用于后续绘图")
+                self.statusBar().showMessage("?????????????????????")
         if save_settings:
             self._save_app_settings()
 
     def refresh_current_plot(self, preserve_view: bool = True) -> bool:
-        if self.current_view_config is None or not self.current_view_config.curves:
-            self.plot_widget.apply_display_options(self.display_options, refresh=False)
+        page = self.current_plot_page()
+        if page.current_view_config is None or not page.current_view_config.curves:
+            page.plot_widget.apply_display_options(page.display_options, refresh=False)
             return False
-        data_source = self.session.get_data_source(self.current_view_config.curves[0].source_id)
+        data_source = self.session.get_data_source(page.current_view_config.curves[0].source_id)
         if data_source is None:
-            self.plot_widget.apply_display_options(self.display_options, refresh=False)
+            page.plot_widget.apply_display_options(page.display_options, refresh=False)
             return False
-        self.start_plot_prepare(data_source, self.current_view_config, preserve_view=preserve_view)
+        self.start_plot_prepare(data_source, page.current_view_config, preserve_view=preserve_view, page=page)
         return True
 
-    def _x_axis_warning(self) -> str:
-        metadata = getattr(self.plot_widget, "last_x_axis_metadata", {}) or {}
+    def _x_axis_warning(self, page: PlotTabPage | None = None) -> str:
+        plot_widget = page.plot_widget if page is not None else self.plot_widget
+        metadata = getattr(plot_widget, "last_x_axis_metadata", {}) or {}
         warning = metadata.get("warning")
         return str(warning) if warning else ""
 
@@ -686,28 +847,35 @@ class MainWindow(QMainWindow):
         return None
 
     def clear_current_plot(self, update_status: bool = True) -> None:
-        self.plot_widget.clear_plot()
+        page = self.current_plot_page()
+        page.clear_plot_state()
+        self.plot_widget = page.plot_widget
         self.config_panel.clear_curve_table()
         self.current_view_config = None
         self._current_curve_payloads.clear()
         self._current_curve_configs.clear()
-        if self.session.active_view_id:
-            self.session.views.pop(self.session.active_view_id, None)
+        self.session.views.pop(page.view_id, None)
+        if self.session.active_view_id == page.view_id:
             self.session.active_view_id = None
         if update_status:
-            self.statusBar().showMessage("已清空当前图")
+            self.statusBar().showMessage("??????")
 
     def clear_current_file(self) -> None:
         item = self.source_list.currentItem()
         if item is None:
-            self.statusBar().showMessage("没有可清空的当前文件")
+            self.statusBar().showMessage("??????????")
             return
 
         source_id = str(item.data(Qt.UserRole))
         row = self.source_list.row(item)
         self.session.data_sources.pop(source_id, None)
-        if self.current_view_config and any(curve.source_id == source_id for curve in self.current_view_config.curves):
-            self.clear_current_plot(update_status=False)
+        for index in range(self.plot_browser.count()):
+            page = self.plot_browser.widget(index)
+            if not isinstance(page, PlotTabPage) or page.current_view_config is None:
+                continue
+            if any(curve.source_id == source_id for curve in page.current_view_config.curves):
+                page.clear_plot_state()
+                self.session.views.pop(page.view_id, None)
 
         removed = self.source_list.takeItem(row)
         del removed
@@ -715,19 +883,23 @@ class MainWindow(QMainWindow):
             self.source_list.setCurrentRow(min(row, self.source_list.count() - 1))
         else:
             self.config_panel.set_data_source(None)
-            self.clear_current_plot(update_status=False)
-        self.statusBar().showMessage("已清空当前文件")
+        self._on_plot_page_changed(self.current_plot_page())
+        self.statusBar().showMessage("???????")
 
     def clear_all(self) -> None:
         self.source_list.clear()
         self.config_panel.set_data_source(None)
         self.config_panel.clear_curve_table()
-        self.plot_widget.clear_plot()
+        page = self.plot_browser.clear_all_views()
+        page.set_display_options(self.app_settings.plot_display.normalized())
         self.session.clear()
+        self.plot_widget = page.plot_widget
+        self.display_options = page.display_options.normalized()
         self.current_view_config = None
         self._current_curve_payloads.clear()
         self._current_curve_configs.clear()
-        self.statusBar().showMessage("已清空全部数据")
+        self.sync_toolbar_from_display_options(self.display_options)
+        self.statusBar().showMessage("???????")
 
     def export_png(self) -> None:
         if not self.plot_widget.has_visible_curves():

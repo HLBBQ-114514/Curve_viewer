@@ -24,6 +24,8 @@ class PlotPrepareRequest:
     y_columns: list[str]
     curve_configs: dict[str, PlotCurveConfig]
     display_options: PlotDisplayOptions
+    view_id: str = ""
+    request_id: str = ""
 
 
 @dataclass
@@ -49,6 +51,8 @@ class PreparedCurvePayload:
 
 @dataclass
 class PlotPrepareResult:
+    view_id: str
+    request_id: str
     curves: list[PreparedCurvePayload]
     x_axis_metadata: dict
     curve_count: int
@@ -156,6 +160,8 @@ def prepare_plot_data(
 
     elapsed = time.perf_counter() - started_at
     return PlotPrepareResult(
+        view_id=request.view_id,
+        request_id=request.request_id,
         curves=prepared_curves,
         x_axis_metadata=x_axis_metadata,
         curve_count=len(prepared_curves),
@@ -191,6 +197,8 @@ def _prepare_xy_values(
     if not finite_y.any():
         return None
     return downsample_min_max(x_clean[finite_y], y_clean[finite_y], max_points=max_points)
+
+
 def _check_cancelled(is_cancelled) -> None:
     if is_cancelled is not None and is_cancelled():
         raise _PlotPrepareCancelled()

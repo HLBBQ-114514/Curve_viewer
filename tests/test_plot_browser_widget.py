@@ -55,6 +55,9 @@ def test_duplicate_plot_page_copies_view_config_not_dataframe() -> None:
     page.current_source_id = "source-1"
     page.x_column = "x"
     page.y_columns = ["y"]
+    page.x_range_filter = (2.0, 5.0)
+    page.x_range_selection_enabled = True
+    page.x_range_selection = (1.0, 6.0)
 
     duplicate = browser.duplicate_current_view()
 
@@ -63,6 +66,8 @@ def test_duplicate_plot_page_copies_view_config_not_dataframe() -> None:
     assert duplicate.current_view_config is not page.current_view_config
     assert duplicate.current_view_config is not None
     assert duplicate.current_view_config.curves[0].source_id == "source-1"
+    assert duplicate.x_range_filter == (2.0, 5.0)
+    assert duplicate.x_range_selection == (1.0, 6.0)
     assert not hasattr(duplicate, "dataframe")
 
     browser.close()

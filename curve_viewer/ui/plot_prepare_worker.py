@@ -26,6 +26,7 @@ class PlotPrepareRequest:
     display_options: PlotDisplayOptions
     view_id: str = ""
     request_id: str = ""
+    x_range_filter: tuple[float, float] | None = None
 
 
 @dataclass
@@ -113,6 +114,9 @@ def prepare_plot_data(
     warning = x_axis_metadata.get("warning")
     if warning:
         warnings.append(str(warning))
+    x_range_mask = _build_x_range_mask(x_values, request.x_range_filter)
+    if request.x_range_filter is not None and not x_range_mask.any():
+        warnings.append("No rows in selected X range.")
 
     prepared_curves: list[PreparedCurvePayload] = []
     raw_point_count = 0
@@ -127,9 +131,16 @@ def prepare_plot_data(
             continue
 
         y_values = np.asarray(pd.to_numeric(dataframe[y_column], errors="coerce").values, dtype=float)
-        raw_count = int(min(len(x_values), len(y_values)))
+        raw_length = int(min(len(x_values), len(y_values)))
+        x_input = x_values[:raw_length]
+        y_input = y_values[:raw_length]
+        if request.x_range_filter is not None:
+            mask = x_range_mask[:raw_length]
+            x_input = x_input[mask]
+            y_input = y_input[mask]
+        raw_count = int(len(x_input))
         raw_point_count += raw_count
-        prepared = _prepare_xy_values(x_values, y_values, options.max_display_points, options.nan_policy)
+        prepared = _prepare_xy_values(x_input, y_input, options.max_display_points, options.nan_policy)
         if prepared is None:
             warnings.append(f"No finite data for curve: {y_column}")
             continue
@@ -197,6 +208,16 @@ def _prepare_xy_values(
     if not finite_y.any():
         return None
     return downsample_min_max(x_clean[finite_y], y_clean[finite_y], max_points=max_points)
+
+
+def _build_x_range_mask(x_values: np.ndarray, x_range_filter: tuple[float, float] | None) -> np.ndarray:
+    if x_range_filter is None:
+        return np.ones(len(x_values), dtype=bool)
+    left, right = x_range_filter
+    x_min = float(min(left, right))
+    x_max = float(max(left, right))
+    values = np.asarray(x_values, dtype=float)
+    return np.isfinite(values) & (values >= x_min) & (values <= x_max)
 
 
 def _check_cancelled(is_cancelled) -> None:

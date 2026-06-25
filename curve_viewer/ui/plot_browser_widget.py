@@ -76,6 +76,12 @@ class PlotBrowserWidget(QTabWidget):
         page.x_column = current.x_column
         page.y_columns = list(current.y_columns)
         page.view_range = current.view_range
+        page.x_range_selection_enabled = current.x_range_selection_enabled
+        page.x_range_selection = current.x_range_selection
+        page.x_range_filter = current.x_range_filter
+        page.x_range_axis_mode = current.x_range_axis_mode
+        if page.x_range_selection_enabled and page.x_range_selection is not None:
+            page.plot_widget.set_x_range_selection(*page.x_range_selection)
         page.dirty = True
         return page
 

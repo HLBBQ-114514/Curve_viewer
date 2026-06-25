@@ -29,6 +29,10 @@ class PlotTabPage(QWidget):
         self.x_column = ""
         self.y_columns: list[str] = []
         self.view_range = None
+        self.x_range_selection_enabled = False
+        self.x_range_selection: tuple[float, float] | None = None
+        self.x_range_filter: tuple[float, float] | None = None
+        self.x_range_axis_mode = self.display_options.x_axis_mode
         self.dirty = False
         self.last_request_id = ""
 
@@ -55,6 +59,8 @@ class PlotTabPage(QWidget):
             self.x_column = ""
             self.y_columns = []
             self.dirty = False
+            self.clear_x_range_selection()
+            self.x_range_filter = None
             return
 
         view_config.view_id = self.view_id
@@ -74,6 +80,10 @@ class PlotTabPage(QWidget):
         self.x_column = ""
         self.y_columns = []
         self.view_range = None
+        self.x_range_selection_enabled = False
+        self.x_range_selection = None
+        self.x_range_filter = None
+        self.x_range_axis_mode = self.display_options.x_axis_mode
         self.dirty = False
         self.last_request_id = ""
 
@@ -89,3 +99,15 @@ class PlotTabPage(QWidget):
         view_config.display_options = replace(self.display_options)
         return view_config
 
+    def set_x_range_selection(self, selection: tuple[float, float] | None) -> None:
+        if selection is None:
+            self.x_range_selection = None
+            return
+        left, right = selection
+        self.x_range_selection = (float(min(left, right)), float(max(left, right)))
+        self.x_range_axis_mode = self.display_options.x_axis_mode
+
+    def clear_x_range_selection(self) -> None:
+        self.x_range_selection_enabled = False
+        self.x_range_selection = None
+        self.plot_widget.clear_x_range_selection()

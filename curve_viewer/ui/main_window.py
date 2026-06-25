@@ -4,6 +4,8 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
+import numpy as np
+import pandas as pd
 from PyQt5.QtCore import QSignalBlocker, QThread, Qt
 from PyQt5.QtWidgets import (
     QAction,
@@ -32,9 +34,15 @@ from curve_viewer.core.plot_enums import (
     DRAW_MODE_LINE,
     DRAW_MODE_LINE_POINTS,
     DRAW_MODE_POINTS,
+    X_AXIS_MODE_ABSOLUTE_DATETIME,
+    X_AXIS_MODE_RELATIVE_DAYS,
+    X_AXIS_MODE_RELATIVE_HOURS,
+    X_AXIS_MODE_RELATIVE_MINUTES,
+    X_AXIS_MODE_RELATIVE_SECONDS,
 )
 from curve_viewer.core.session import CurveViewerSession
 from curve_viewer.core.settings_manager import AppSettings, load_app_settings, save_app_settings
+from curve_viewer.core.time_convert import convert_x_series_for_plot
 from curve_viewer.ui.curve_config_panel import CurveConfigPanel
 from curve_viewer.ui.import_worker import ImportRequest, ImportWorker
 from curve_viewer.ui.plot_browser_widget import PlotBrowserWidget
@@ -66,10 +74,12 @@ class MainWindow(QMainWindow):
         self._plot_prepare_worker: PlotPrepareWorker | None = None
         self._plot_prepare_preserve_view = False
         self._last_plot_prepare_traceback = ""
+        self._range_plot_counter = 1
 
         self.source_list = QListWidget()
         self.plot_browser = PlotBrowserWidget(self.display_options)
         self.plot_widget = self.current_plot_page().plot_widget
+        self._connect_plot_page_signals(self.current_plot_page())
         self.config_panel = CurveConfigPanel()
 
         self._build_toolbar()
@@ -128,6 +138,19 @@ class MainWindow(QMainWindow):
         self.full_view_action = QAction("全图", self)
         self.full_view_action.triggered.connect(self.reset_current_view)
         toolbar.addAction(self.full_view_action)
+
+        self.x_range_select_action = QAction("X区间选择", self)
+        self.x_range_select_action.setCheckable(True)
+        self.x_range_select_action.triggered.connect(self.toggle_x_range_selection)
+        toolbar.addAction(self.x_range_select_action)
+
+        self.clear_x_range_action = QAction("清除区间", self)
+        self.clear_x_range_action.triggered.connect(self.clear_current_x_range_selection)
+        toolbar.addAction(self.clear_x_range_action)
+
+        self.create_range_plot_action = QAction("区间生成新图", self)
+        self.create_range_plot_action.triggered.connect(self.create_plot_from_x_range)
+        toolbar.addAction(self.create_range_plot_action)
 
         self.show_grid_action = QAction("显示网格", self)
         self.show_grid_action.setCheckable(True)
@@ -191,13 +214,80 @@ class MainWindow(QMainWindow):
         page = self.plot_browser.current_plot_page()
         if page is None:
             page = self.plot_browser.add_plot_view(make_current=True)
+        self._connect_plot_page_signals(page)
         return page
 
     def reset_current_view(self) -> None:
         self.current_plot_page().plot_widget.reset_view()
 
+    def toggle_x_range_selection(self) -> None:
+        page = self.current_plot_page()
+        enabled = self.x_range_select_action.isChecked()
+        if enabled and not page.plot_widget.has_visible_curves():
+            self._set_x_range_action_checked(False)
+            self.statusBar().showMessage("当前图页没有可选择的曲线")
+            return
+        page.x_range_selection_enabled = enabled
+        page.plot_widget.enable_x_range_selection(enabled)
+        if not enabled:
+            page.set_x_range_selection(None)
+            self.statusBar().showMessage("已关闭 X 区间选择")
+
+    def clear_current_x_range_selection(self) -> None:
+        page = self.current_plot_page()
+        page.clear_x_range_selection()
+        self._set_x_range_action_checked(False)
+        self.statusBar().showMessage("已清除 X 区间")
+
+    def create_plot_from_x_range(self) -> None:
+        source_page = self.current_plot_page()
+        selection = source_page.x_range_selection or source_page.plot_widget.get_x_range_selection()
+        if source_page.current_view_config is None or not source_page.current_view_config.curves:
+            self.statusBar().showMessage("当前图页没有可生成新区间图的曲线")
+            return
+        if selection is None:
+            self.statusBar().showMessage("请先选择 X 区间")
+            return
+
+        row_count = self._estimate_x_range_rows(source_page, selection)
+        if row_count <= 0:
+            self.statusBar().showMessage("所选 X 区间内没有数据行")
+            return
+
+        title = f"{source_page.title} / 区间 {self._range_plot_counter}"
+        self._range_plot_counter += 1
+        placeholder = PlotViewConfig(title=title)
+        view_config = source_page.clone_view_config(placeholder.view_id, title)
+        if view_config is None:
+            self.statusBar().showMessage("当前图页没有可复制的曲线配置")
+            return
+
+        page = self.plot_browser.add_plot_view(
+            title=title,
+            display_options=replace(source_page.display_options),
+            view_config=view_config,
+            make_current=True,
+        )
+        self._connect_plot_page_signals(page)
+        page.current_source_id = source_page.current_source_id
+        page.x_column = source_page.x_column
+        page.y_columns = list(source_page.y_columns)
+        page.x_range_filter = selection
+        page.x_range_axis_mode = source_page.display_options.x_axis_mode
+        page.x_range_selection_enabled = False
+        page.x_range_selection = None
+        self.session.add_view(view_config, make_active=True)
+        self._on_plot_page_changed(page)
+
+        data_source = self.session.get_data_source(page.current_source_id)
+        if data_source is None:
+            self.statusBar().showMessage("区间图生成失败：数据源不存在")
+            return
+        self.start_plot_prepare(data_source, view_config, preserve_view=False, page=page)
+
     def new_plot_view(self) -> None:
         page = self.plot_browser.add_plot_view(display_options=replace(self.display_options), make_current=True)
+        self._connect_plot_page_signals(page)
         page.set_display_options(self.display_options)
         self.statusBar().showMessage(f"已新建图页: {page.title}")
 
@@ -205,6 +295,7 @@ class MainWindow(QMainWindow):
         page = self.plot_browser.duplicate_current_view()
         if page is None:
             return
+        self._connect_plot_page_signals(page)
         self.session.add_view(page.current_view_config, make_active=True) if page.current_view_config else None
         self._on_plot_page_changed(page)
         if page.current_view_config and page.current_source_id:
@@ -237,6 +328,7 @@ class MainWindow(QMainWindow):
     def _on_plot_page_changed(self, page: PlotTabPage | None) -> None:
         if page is None:
             return
+        self._connect_plot_page_signals(page)
         self.plot_widget = page.plot_widget
         self.display_options = page.display_options.normalized()
         self.current_view_config = page.current_view_config
@@ -249,6 +341,7 @@ class MainWindow(QMainWindow):
         self.session.active_view_id = page.view_id if page.current_view_config is not None else None
         self._sync_source_and_config_panel_from_page(page)
         self.sync_toolbar_from_display_options(self.display_options)
+        self._set_x_range_action_checked(page.x_range_selection_enabled)
         if self.settings_dialog is not None:
             self.settings_dialog.set_display_options(self.display_options)
         self.statusBar().showMessage(f"当前图页: {page.title}")
@@ -286,6 +379,74 @@ class MainWindow(QMainWindow):
         for row in range(self.config_panel.y_list.count()):
             item = self.config_panel.y_list.item(row)
             item.setSelected(str(item.data(Qt.UserRole)) in selected_y)
+
+    def _connect_plot_page_signals(self, page: PlotTabPage) -> None:
+        if getattr(page, "_x_range_signal_connected", False):
+            return
+        page.plot_widget.x_range_selection_changed.connect(self._on_x_range_selection_changed)
+        page._x_range_signal_connected = True
+
+    def _on_x_range_selection_changed(self, selection) -> None:
+        page = self._page_for_plot_widget(self.sender())
+        if page is None:
+            return
+        page.set_x_range_selection(selection)
+        page.x_range_selection_enabled = selection is not None
+        if page is not self.current_plot_page():
+            return
+        self._set_x_range_action_checked(page.x_range_selection_enabled)
+        if selection is None:
+            self.statusBar().showMessage("已清除 X 区间")
+            return
+        row_count = self._estimate_x_range_rows(page, selection)
+        left, right = selection
+        self.statusBar().showMessage(
+            f"已选择 X 区间：{self._format_x_range_value(page, left)} ~ "
+            f"{self._format_x_range_value(page, right)}，预计 {row_count} 行"
+        )
+
+    def _page_for_plot_widget(self, plot_widget) -> PlotTabPage | None:
+        for index in range(self.plot_browser.count()):
+            page = self.plot_browser.widget(index)
+            if isinstance(page, PlotTabPage) and page.plot_widget is plot_widget:
+                return page
+        return None
+
+    def _set_x_range_action_checked(self, checked: bool) -> None:
+        blocker = QSignalBlocker(self.x_range_select_action)
+        try:
+            self.x_range_select_action.setChecked(checked)
+        finally:
+            del blocker
+
+    def _estimate_x_range_rows(self, page: PlotTabPage, selection: tuple[float, float]) -> int:
+        data_source = self.session.get_data_source(page.current_source_id)
+        if data_source is None or not page.x_column or page.x_column not in data_source.dataframe:
+            return 0
+        x_values, _ = convert_x_series_for_plot(data_source.dataframe[page.x_column], page.display_options.x_axis_mode)
+        left, right = selection
+        x_min = float(min(left, right))
+        x_max = float(max(left, right))
+        values = np.asarray(x_values, dtype=float)
+        mask = np.isfinite(values) & (values >= x_min) & (values <= x_max)
+        return int(mask.sum())
+
+    def _format_x_range_value(self, page: PlotTabPage, value: float) -> str:
+        metadata = page.plot_widget.last_x_axis_metadata or {}
+        display_mode = str(metadata.get("axis_display_mode") or metadata.get("x_axis_mode") or page.display_options.x_axis_mode)
+        if display_mode == X_AXIS_MODE_ABSOLUTE_DATETIME:
+            try:
+                return pd.Timestamp(float(value), unit="s").strftime(page.display_options.datetime_display_format)
+            except Exception:
+                return f"{float(value):.6g}"
+        unit = {
+            X_AXIS_MODE_RELATIVE_SECONDS: "s",
+            X_AXIS_MODE_RELATIVE_MINUTES: "min",
+            X_AXIS_MODE_RELATIVE_HOURS: "h",
+            X_AXIS_MODE_RELATIVE_DAYS: "day",
+        }.get(page.display_options.x_axis_mode, "")
+        suffix = f" {unit}" if unit else ""
+        return f"{float(value):.6g}{suffix}"
 
     def import_csv_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -579,6 +740,7 @@ class MainWindow(QMainWindow):
             display_options=replace(target_page.display_options),
             view_id=target_page.view_id,
             request_id=request_id,
+            x_range_filter=target_page.x_range_filter,
         )
         thread = QThread(self)
         worker = PlotPrepareWorker(request)
@@ -682,6 +844,9 @@ class MainWindow(QMainWindow):
         self.duplicate_plot_action.setEnabled(enabled)
         self.rename_plot_action.setEnabled(enabled)
         self.close_plot_tab_action.setEnabled(enabled)
+        self.x_range_select_action.setEnabled(enabled)
+        self.clear_x_range_action.setEnabled(enabled)
+        self.create_range_plot_action.setEnabled(enabled)
 
     def _format_curve_name(self, file_name: str, x_column: str, y_column: str) -> str:
         if self.display_options.curve_name_format == CURVE_NAME_Y_ONLY:
@@ -891,6 +1056,7 @@ class MainWindow(QMainWindow):
         self.config_panel.set_data_source(None)
         self.config_panel.clear_curve_table()
         page = self.plot_browser.clear_all_views()
+        self._connect_plot_page_signals(page)
         page.set_display_options(self.app_settings.plot_display.normalized())
         self.session.clear()
         self.plot_widget = page.plot_widget

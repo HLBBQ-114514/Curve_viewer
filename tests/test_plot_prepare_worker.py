@@ -3,7 +3,7 @@ from __future__ import annotations
 import pandas as pd
 
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions
-from curve_viewer.core.plot_enums import X_AXIS_MODE_RAW, X_AXIS_MODE_RELATIVE_HOURS
+from curve_viewer.core.plot_enums import X_AXIS_MODE_ABSOLUTE_DATETIME, X_AXIS_MODE_RAW, X_AXIS_MODE_RELATIVE_HOURS
 from curve_viewer.ui.plot_prepare_worker import (
     PlotPrepareRequest,
     PlotPrepareWorker,
@@ -96,3 +96,40 @@ def test_prepare_plot_data_does_not_require_ui_objects() -> None:
     assert any("X" in message for message in progress_messages)
 
 
+def test_prepare_plot_data_filters_raw_x_range_without_mutating_dataframe() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RAW, max_display_points=1000)
+    request = _request(options, point_count=10)
+    original = request.dataframe.copy(deep=True)
+    request.x_range_filter = (2.0, 5.0)
+
+    result = prepare_plot_data(request)
+
+    assert result.raw_point_count == 4
+    assert result.displayed_point_count == 4
+    assert result.curves[0].x_values.tolist() == [2.0, 3.0, 4.0, 5.0]
+    pd.testing.assert_frame_equal(request.dataframe, original)
+
+
+def test_prepare_plot_data_filters_relative_hours_range() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RELATIVE_HOURS, max_display_points=1000)
+    request = _request(options, point_count=10)
+    request.x_range_filter = (2.0, 4.0)
+
+    result = prepare_plot_data(request)
+
+    assert result.raw_point_count == 3
+    assert result.curves[0].x_values.tolist() == [2.0, 3.0, 4.0]
+
+
+def test_prepare_plot_data_filters_absolute_datetime_epoch_seconds_range() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_ABSOLUTE_DATETIME, max_display_points=1000)
+    request = _request(options, point_count=10)
+    start = pd.Timestamp("2024-01-01 02:00:00").value / 1_000_000_000.0
+    end = pd.Timestamp("2024-01-01 04:00:00").value / 1_000_000_000.0
+    request.x_range_filter = (start, end)
+
+    result = prepare_plot_data(request)
+
+    assert result.raw_point_count == 3
+    assert result.curves[0].x_values[0] == start
+    assert result.curves[0].x_values[-1] == end

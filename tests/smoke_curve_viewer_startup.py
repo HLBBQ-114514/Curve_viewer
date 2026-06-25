@@ -84,6 +84,10 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
         "export_png",
         "has_visible_curves",
         "plot_prepared_curves",
+        "enable_x_range_selection",
+        "clear_x_range_selection",
+        "get_x_range_selection",
+        "set_x_range_selection",
     ):
         assert hasattr(plot_widget, method_name)
 
@@ -97,6 +101,7 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert hasattr(main_window, "_set_plot_prepare_actions_enabled")
     assert hasattr(main_window, "_cancel_plot_prepare")
     assert hasattr(main_window, "plot_browser")
+    assert hasattr(main_window, "create_plot_from_x_range")
     assert main_window.plot_browser.count() >= 1
     assert main_window.current_plot_page().view_id == main_window.plot_browser.current_view_id()
     main_window._set_import_actions_enabled(False)

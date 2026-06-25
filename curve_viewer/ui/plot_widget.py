@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pyqtgraph as pg
 import pyqtgraph.exporters
+from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import QVBoxLayout, QWidget
 
@@ -117,6 +118,8 @@ class _CurveXAxis(pg.AxisItem):
 
 
 class CurvePlotWidget(QWidget):
+    x_range_selection_changed = pyqtSignal(object)
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.display_options = PlotDisplayOptions()
@@ -126,6 +129,7 @@ class CurvePlotWidget(QWidget):
         self._last_curve_payloads: list[dict[str, Any]] = []
         self.last_x_axis_metadata: dict[str, Any] = {}
         self._default_background_mode = BACKGROUND_DEFAULT
+        self._x_range_region: pg.LinearRegionItem | None = None
 
         self.x_axis = _CurveXAxis(orientation="bottom")
         self.plot_widget = pg.PlotWidget(axisItems={"bottom": self.x_axis})
@@ -147,6 +151,7 @@ class CurvePlotWidget(QWidget):
         self._remove_curve_items()
         self._last_curve_payloads.clear()
         self._clear_legend()
+        self.clear_x_range_selection()
 
     def restore_all(self) -> None:
         self.reset_view()
@@ -351,6 +356,72 @@ class CurvePlotWidget(QWidget):
 
     def has_visible_curves(self) -> bool:
         return any(config.visible for config in self.curve_configs.values())
+
+    def enable_x_range_selection(self, enabled: bool) -> None:
+        if not enabled:
+            self.clear_x_range_selection()
+            return
+        if self._x_range_region is None:
+            x_min, x_max = self._default_x_range_selection()
+            self.set_x_range_selection(x_min, x_max)
+        self.x_range_selection_changed.emit(self.get_x_range_selection())
+
+    def clear_x_range_selection(self) -> None:
+        if self._x_range_region is None:
+            return
+        try:
+            self._x_range_region.sigRegionChangeFinished.disconnect(self._on_x_range_region_changed)
+        except TypeError:
+            pass
+        self.plot_item.removeItem(self._x_range_region)
+        self._x_range_region = None
+        self.x_range_selection_changed.emit(None)
+
+    def get_x_range_selection(self) -> tuple[float, float] | None:
+        if self._x_range_region is None:
+            return None
+        left, right = self._x_range_region.getRegion()
+        x_min = float(min(left, right))
+        x_max = float(max(left, right))
+        return x_min, x_max
+
+    def set_x_range_selection(self, x_min: float, x_max: float) -> None:
+        left = float(min(x_min, x_max))
+        right = float(max(x_min, x_max))
+        if self._x_range_region is None:
+            self._x_range_region = pg.LinearRegionItem(
+                values=(left, right),
+                orientation=pg.LinearRegionItem.Vertical,
+                movable=True,
+            )
+            self._x_range_region.setZValue(100)
+            self._x_range_region.sigRegionChangeFinished.connect(self._on_x_range_region_changed)
+            self.plot_item.addItem(self._x_range_region)
+        else:
+            self._x_range_region.setRegion((left, right))
+        self.x_range_selection_changed.emit((left, right))
+
+    def _on_x_range_region_changed(self) -> None:
+        self.x_range_selection_changed.emit(self.get_x_range_selection())
+
+    def _default_x_range_selection(self) -> tuple[float, float]:
+        x_values: list[np.ndarray] = []
+        for x_data, _ in self.curve_data.values():
+            finite = np.asarray(x_data, dtype=float)
+            finite = finite[np.isfinite(finite)]
+            if finite.size:
+                x_values.append(finite)
+        if x_values:
+            values = np.concatenate(x_values)
+            x_min = float(np.nanmin(values))
+            x_max = float(np.nanmax(values))
+        else:
+            view_range = self.capture_view_range()
+            x_min, x_max = float(view_range[0][0]), float(view_range[0][1])
+        if not np.isfinite(x_min) or not np.isfinite(x_max) or x_min == x_max:
+            x_min, x_max = 0.0, 1.0
+        width = x_max - x_min
+        return x_min + width * 0.25, x_max - width * 0.25
 
     def _build_payloads_from_source(self, data_source: CurveDataSource, view_config: PlotViewConfig) -> list[dict[str, Any]]:
         payloads: list[dict[str, Any]] = []

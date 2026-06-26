@@ -142,3 +142,14 @@ core 层不依赖 PyQt5 / pyqtgraph；UI 层通过 core 数据模型读取数据
 - The File column is placed last and keeps the full file name in the tooltip.
 - Right-click the Y column or Y axis cell to choose left or right axis.
 - Axis configuration is stored with stable internal keys: `left` and `right`.
+
+## Folder Browser Import
+
+- The toolbar provides a folder selection entry for browsing supported data files.
+- Folder selection indexes supported files only and does not load all CSV / Excel data into memory.
+- Supported extensions are `.csv`, `.xlsx`, `.xlsm`, and `.xls`; temporary Excel files such as `~$sample.xlsx` are skipped.
+- The file list shows file name, type, size, and load state.
+- Selecting a file reads header and column metadata in a background thread.
+- Clicking Plot loads the selected file on demand if full data has not been loaded yet, then continues plotting automatically.
+- CSV folder loads continue to use the configured encoding order from `app_settings.ini`.
+- Optional automatic header pre-read is represented by the `folder.auto_read_headers` setting; the default behavior is on-demand loading.

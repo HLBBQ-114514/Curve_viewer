@@ -24,6 +24,16 @@ from PyQt5.QtWidgets import (
 from curve_viewer.core.column_detect import detect_columns
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions, PlotViewConfig
 from curve_viewer.core.data_source import CurveDataSource, build_data_source
+from curve_viewer.core.folder_index import (
+    FILE_STATE_DATA_LOADING,
+    FILE_STATE_FAILED,
+    FILE_STATE_INDEXED,
+    FILE_STATE_LOADED,
+    FILE_STATE_METADATA_LOADED,
+    FILE_STATE_METADATA_LOADING,
+    FolderFileEntry,
+    scan_folder_for_data_files,
+)
 from curve_viewer.core.import_csv import load_csv
 from curve_viewer.core.import_excel import list_excel_sheets, load_excel
 from curve_viewer.core.plot_enums import (
@@ -48,6 +58,7 @@ from curve_viewer.core.settings_manager import AppSettings, load_app_settings, s
 from curve_viewer.core.time_convert import convert_x_series_for_plot
 from curve_viewer.ui.curve_config_panel import CurveConfigPanel
 from curve_viewer.ui.export_worker import ExportRequest, ExportWorker
+from curve_viewer.ui.folder_file_worker import DataLoadRequest, DataLoadWorker, MetadataRequest, MetadataWorker
 from curve_viewer.ui.import_worker import ImportRequest, ImportWorker
 from curve_viewer.ui.plot_browser_widget import PlotBrowserWidget
 from curve_viewer.ui.plot_prepare_worker import PlotPrepareRequest, PlotPrepareWorker
@@ -82,6 +93,13 @@ class MainWindow(QMainWindow):
         self._export_worker: ExportWorker | None = None
         self._export_progress_dialog: QProgressDialog | None = None
         self._last_export_traceback = ""
+        self._folder_entries: dict[str, FolderFileEntry] = {}
+        self._metadata_thread: QThread | None = None
+        self._metadata_worker: MetadataWorker | None = None
+        self._data_load_thread: QThread | None = None
+        self._data_load_worker: DataLoadWorker | None = None
+        self._pending_plot_after_load = False
+        self._pending_plot_entry_id = ""
         self._range_plot_counter = 1
 
         self.source_list = QListWidget()
@@ -119,6 +137,10 @@ class MainWindow(QMainWindow):
         self.import_excel_action = QAction("导入 Excel", self)
         self.import_excel_action.triggered.connect(self.import_excel_file)
         toolbar.addAction(self.import_excel_action)
+
+        self.open_folder_action = QAction("选择文件夹", self)
+        self.open_folder_action.triggered.connect(self.select_data_folder)
+        toolbar.addAction(self.open_folder_action)
 
         toolbar.addSeparator()
 
@@ -481,12 +503,79 @@ class MainWindow(QMainWindow):
         if path:
             self.start_import_file(path, "excel")
 
+    def select_data_folder(self) -> None:
+        start_dir = self._existing_dir_or_empty(self.app_settings.recent_folder_dir) or self._existing_dir_or_empty(
+            self.app_settings.recent_import_dir
+        )
+        folder = QFileDialog.getExistingDirectory(self, "选择文件夹", start_dir)
+        if not folder:
+            return
+        self.load_folder_entries(folder)
+
+    def load_folder_entries(self, folder: str) -> list[FolderFileEntry]:
+        entries = scan_folder_for_data_files(folder, include_subdirs=self.app_settings.folder_include_subdirs)
+        self._folder_entries = {entry.file_id: entry for entry in entries}
+        self.source_list.clear()
+        self.config_panel.set_data_source(None)
+        for entry in entries:
+            self._add_folder_entry_item(entry)
+        self.app_settings.recent_folder_dir = str(Path(folder).resolve())
+        self._save_app_settings()
+        self.statusBar().showMessage(f"已索引文件夹：{len(entries)} 个可绘图文件")
+        if entries and self.app_settings.folder_auto_read_headers:
+            self.source_list.setCurrentRow(0)
+            self._start_metadata_load(entries[0])
+        return entries
+
+    def _add_folder_entry_item(self, entry: FolderFileEntry) -> None:
+        item = QListWidgetItem(self._folder_entry_text(entry))
+        item.setData(Qt.UserRole, entry.file_id)
+        item.setData(Qt.UserRole + 1, "folder_entry")
+        item.setToolTip(entry.file_path)
+        self.source_list.addItem(item)
+
+    def _update_folder_entry_item(self, entry: FolderFileEntry) -> None:
+        for row in range(self.source_list.count()):
+            item = self.source_list.item(row)
+            if item.data(Qt.UserRole + 1) == "folder_entry" and item.data(Qt.UserRole) == entry.file_id:
+                item.setText(self._folder_entry_text(entry))
+                item.setToolTip(entry.error_message or entry.file_path)
+                return
+
+    def _folder_entry_text(self, entry: FolderFileEntry) -> str:
+        return (
+            f"{entry.file_name} | {entry.file_type} | "
+            f"{self._format_file_size(entry.file_size)} | {self._file_state_label(entry.state)}"
+        )
+
+    def _file_state_label(self, state: str) -> str:
+        return {
+            FILE_STATE_INDEXED: "未加载",
+            FILE_STATE_METADATA_LOADING: "读取表头中",
+            FILE_STATE_METADATA_LOADED: "已读取表头",
+            FILE_STATE_DATA_LOADING: "加载数据中",
+            FILE_STATE_LOADED: "已加载",
+            FILE_STATE_FAILED: "失败",
+        }.get(state, state)
+
+    def _format_file_size(self, size: int) -> str:
+        value = float(size)
+        for unit in ("B", "KB", "MB", "GB"):
+            if value < 1024.0 or unit == "GB":
+                return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+            value /= 1024.0
+        return f"{int(size)} B"
+
     def start_import_file(self, path: str, file_type: str | None = None) -> None:
         if self._import_thread is not None:
             self.statusBar().showMessage("已有导入任务正在执行")
             return
         if self._plot_prepare_thread is not None:
             self.statusBar().showMessage("当前正在准备绘图数据")
+            return
+
+        if self._metadata_thread is not None or self._data_load_thread is not None:
+            self.statusBar().showMessage("当前文件夹文件正在读取，请稍候")
             return
 
         resolved_type = file_type or self._guess_file_type(path)
@@ -616,6 +705,7 @@ class MainWindow(QMainWindow):
     def _set_import_actions_enabled(self, enabled: bool) -> None:
         self.import_csv_action.setEnabled(enabled)
         self.import_excel_action.setEnabled(enabled)
+        self.open_folder_action.setEnabled(enabled)
         self.plot_action.setEnabled(enabled)
         self.export_data_action.setEnabled(enabled)
 
@@ -647,13 +737,239 @@ class MainWindow(QMainWindow):
     def _add_data_source_item(self, data_source: CurveDataSource) -> None:
         item = QListWidgetItem(data_source.file_name)
         item.setData(Qt.UserRole, data_source.source_id)
+        item.setData(Qt.UserRole + 1, "data_source")
         item.setToolTip(data_source.file_path)
         self.source_list.addItem(item)
         self.source_list.setCurrentItem(item)
 
+    def _on_folder_entry_selected(self, entry: FolderFileEntry | None) -> None:
+        if entry is None:
+            self.config_panel.set_data_source(None)
+            return
+        if entry.state == FILE_STATE_LOADED and entry.source_id:
+            data_source = self.session.get_data_source(entry.source_id)
+            self.config_panel.set_data_source(data_source)
+            if data_source is not None:
+                rows, columns = data_source.dataframe.shape
+                self.statusBar().showMessage(f"当前文件已加载：{entry.file_name}: {rows} 行, {columns} 列")
+            return
+        if entry.columns:
+            self.config_panel.set_data_source(self._preview_data_source_for_entry(entry))
+            self.statusBar().showMessage(f"当前文件已读取表头：{entry.file_name}")
+            return
+        if entry.state == FILE_STATE_INDEXED:
+            self._start_metadata_load(entry)
+        elif entry.state == FILE_STATE_FAILED:
+            self.config_panel.set_data_source(None)
+            self.statusBar().showMessage(f"文件读取失败：{entry.error_message}")
+        else:
+            self.config_panel.set_data_source(None)
+            self.statusBar().showMessage(f"{entry.file_name}: {self._file_state_label(entry.state)}")
+
+    def _preview_data_source_for_entry(self, entry: FolderFileEntry) -> CurveDataSource:
+        dataframe = pd.DataFrame(columns=[column.name for column in entry.columns])
+        sheet_name = entry.sheets[0] if entry.sheets else None
+        return build_data_source(
+            file_path=entry.file_path,
+            file_type=entry.file_type,
+            dataframe=dataframe,
+            columns=entry.columns,
+            sheet_name=sheet_name,
+            source_id=entry.source_id,
+        )
+
+    def _ensure_folder_entry_ready_for_plot(self, file_id: str) -> bool:
+        entry = self._folder_entries.get(file_id)
+        if entry is None:
+            return False
+        if entry.state == FILE_STATE_LOADED and entry.source_id:
+            return True
+        if entry.state == FILE_STATE_FAILED:
+            self.statusBar().showMessage(f"文件读取失败：{entry.error_message}")
+            return False
+        if entry.state in {FILE_STATE_METADATA_LOADING, FILE_STATE_DATA_LOADING}:
+            self.statusBar().showMessage("文件正在加载，请稍候")
+            return False
+        if entry.state == FILE_STATE_INDEXED:
+            self._start_metadata_load(entry)
+            self.statusBar().showMessage("正在读取表头，请读取完成后选择 X/Y 列再绘图")
+            return False
+        if entry.state == FILE_STATE_METADATA_LOADED:
+            self._pending_plot_after_load = True
+            self._pending_plot_entry_id = entry.file_id
+            self._start_data_load(entry)
+            return False
+        return False
+
+    def _start_metadata_load(self, entry: FolderFileEntry) -> None:
+        if self._metadata_thread is not None:
+            self.statusBar().showMessage("已有表头读取任务正在执行")
+            return
+        entry.state = FILE_STATE_METADATA_LOADING
+        entry.error_message = ""
+        self._update_folder_entry_item(entry)
+        request = MetadataRequest(entry, csv_encoding_order=self.app_settings.csv_encoding_order)
+        thread = QThread(self)
+        worker = MetadataWorker(request)
+        worker.moveToThread(thread)
+        self._metadata_thread = thread
+        self._metadata_worker = worker
+        thread.started.connect(worker.run)
+        worker.started.connect(lambda file_id: self.statusBar().showMessage("正在读取表头..."))
+        worker.progress.connect(self.statusBar().showMessage)
+        worker.finished.connect(self._on_metadata_finished)
+        worker.failed.connect(self._on_metadata_failed)
+        worker.cancelled.connect(self._on_metadata_cancelled)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.cancelled.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        worker.cancelled.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._on_metadata_thread_finished)
+        thread.start()
+
+    def _on_metadata_finished(self, result) -> None:
+        entry = self._folder_entries.get(result.file_id)
+        if entry is None:
+            return
+        entry.sheets = list(result.sheets)
+        entry.columns = list(result.columns)
+        entry.state = FILE_STATE_METADATA_LOADED
+        entry.error_message = ""
+        self._update_folder_entry_item(entry)
+        current = self.source_list.currentItem()
+        if current is not None and current.data(Qt.UserRole) == entry.file_id:
+            self.config_panel.set_data_source(self._preview_data_source_for_entry(entry))
+        self.statusBar().showMessage(f"已读取表头：{entry.file_name}")
+
+    def _on_metadata_failed(self, file_id: str, summary: str, details: str) -> None:
+        print(details)
+        entry = self._folder_entries.get(file_id)
+        if entry is not None:
+            entry.state = FILE_STATE_FAILED
+            entry.error_message = summary
+            self._update_folder_entry_item(entry)
+        self.statusBar().showMessage(f"读取表头失败：{summary}")
+
+    def _on_metadata_cancelled(self, file_id: str) -> None:
+        entry = self._folder_entries.get(file_id)
+        if entry is not None and entry.state == FILE_STATE_METADATA_LOADING:
+            entry.state = FILE_STATE_INDEXED
+            self._update_folder_entry_item(entry)
+        self.statusBar().showMessage("已取消读取表头")
+
+    def _on_metadata_thread_finished(self) -> None:
+        self._metadata_thread = None
+        self._metadata_worker = None
+
+    def _cancel_metadata_load(self) -> None:
+        if self._metadata_worker is not None:
+            self._metadata_worker.cancel()
+        self.statusBar().showMessage("正在取消表头读取...")
+
+    def _start_data_load(self, entry: FolderFileEntry) -> None:
+        if self._data_load_thread is not None:
+            self.statusBar().showMessage("已有数据加载任务正在执行")
+            return
+        entry.state = FILE_STATE_DATA_LOADING
+        entry.error_message = ""
+        self._update_folder_entry_item(entry)
+        request = DataLoadRequest(entry, csv_encoding_order=self.app_settings.csv_encoding_order)
+        thread = QThread(self)
+        worker = DataLoadWorker(request)
+        worker.moveToThread(thread)
+        self._data_load_thread = thread
+        self._data_load_worker = worker
+        thread.started.connect(worker.run)
+        worker.started.connect(lambda file_id: self.statusBar().showMessage("正在加载数据..."))
+        worker.progress.connect(self.statusBar().showMessage)
+        worker.finished.connect(self._on_data_load_finished)
+        worker.failed.connect(self._on_data_load_failed)
+        worker.cancelled.connect(self._on_data_load_cancelled)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.cancelled.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        worker.cancelled.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._on_data_load_thread_finished)
+        thread.start()
+
+    def _on_data_load_finished(self, result) -> None:
+        entry = self._folder_entries.get(result.file_id)
+        if entry is None:
+            return
+        selected_x = self.config_panel.selected_x_column()
+        selected_y = self.config_panel.selected_y_columns()
+        data_source = result.data_source
+        self.session.add_data_source(data_source)
+        entry.source_id = data_source.source_id
+        entry.columns = list(data_source.columns)
+        entry.state = FILE_STATE_LOADED
+        entry.error_message = ""
+        self._update_folder_entry_item(entry)
+        self.config_panel.set_data_source(data_source)
+        self._restore_column_selection(selected_x, selected_y)
+        self.app_settings.recent_import_dir = str(Path(data_source.file_path).resolve().parent)
+        self._save_app_settings()
+        self.statusBar().showMessage(f"已加载数据：{entry.file_name}")
+        if self._pending_plot_after_load and self._pending_plot_entry_id == entry.file_id:
+            self._pending_plot_after_load = False
+            self._pending_plot_entry_id = ""
+            self.plot_current_source()
+
+    def _on_data_load_failed(self, file_id: str, summary: str, details: str) -> None:
+        print(details)
+        entry = self._folder_entries.get(file_id)
+        if entry is not None:
+            entry.state = FILE_STATE_FAILED
+            entry.error_message = summary
+            self._update_folder_entry_item(entry)
+        self._pending_plot_after_load = False
+        self._pending_plot_entry_id = ""
+        self.statusBar().showMessage(f"加载数据失败：{summary}")
+        QMessageBox.warning(self, "加载数据失败", summary)
+
+    def _on_data_load_cancelled(self, file_id: str) -> None:
+        entry = self._folder_entries.get(file_id)
+        if entry is not None and entry.state == FILE_STATE_DATA_LOADING:
+            entry.state = FILE_STATE_METADATA_LOADED if entry.columns else FILE_STATE_INDEXED
+            self._update_folder_entry_item(entry)
+        self._pending_plot_after_load = False
+        self._pending_plot_entry_id = ""
+        self.statusBar().showMessage("已取消加载数据")
+
+    def _on_data_load_thread_finished(self) -> None:
+        self._data_load_thread = None
+        self._data_load_worker = None
+
+    def _cancel_data_load(self) -> None:
+        if self._data_load_worker is not None:
+            self._data_load_worker.cancel()
+        self.statusBar().showMessage("正在取消数据加载...")
+
+    def _restore_column_selection(self, x_column: str | None, y_columns: list[str]) -> None:
+        if x_column:
+            index = self.config_panel.x_combo.findText(x_column)
+            if index >= 0:
+                self.config_panel.x_combo.setCurrentIndex(index)
+        selected_y = set(y_columns)
+        if selected_y:
+            for row in range(self.config_panel.y_list.count()):
+                item = self.config_panel.y_list.item(row)
+                item.setSelected(str(item.data(Qt.UserRole)) in selected_y)
+
     def _on_source_changed(self, current: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
         if current is None:
             self.config_panel.set_data_source(None)
+            return
+
+        if current.data(Qt.UserRole + 1) == "folder_entry":
+            entry = self._folder_entries.get(str(current.data(Qt.UserRole)))
+            self._on_folder_entry_selected(entry)
             return
 
         source_id = str(current.data(Qt.UserRole))
@@ -667,11 +983,20 @@ class MainWindow(QMainWindow):
         item = self.source_list.currentItem()
         if item is None:
             return None
+        if item.data(Qt.UserRole + 1) == "folder_entry":
+            entry = self._folder_entries.get(str(item.data(Qt.UserRole)))
+            if entry is None or not entry.source_id:
+                return None
+            return self.session.get_data_source(entry.source_id)
         source_id = item.data(Qt.UserRole)
         return self.session.get_data_source(str(source_id))
 
     def plot_current_source(self) -> None:
         page = self.current_plot_page()
+        current_item = self.source_list.currentItem()
+        if current_item is not None and current_item.data(Qt.UserRole + 1) == "folder_entry":
+            if not self._ensure_folder_entry_ready_for_plot(str(current_item.data(Qt.UserRole))):
+                return
         data_source = self.current_data_source()
         if data_source is None:
             self.statusBar().showMessage("请先导入并选择数据源")
@@ -850,6 +1175,7 @@ class MainWindow(QMainWindow):
         self.plot_action.setEnabled(enabled)
         self.import_csv_action.setEnabled(enabled)
         self.import_excel_action.setEnabled(enabled)
+        self.open_folder_action.setEnabled(enabled)
         self.clear_plot_action.setEnabled(enabled)
         self.clear_current_file_action.setEnabled(enabled)
         self.clear_all_action.setEnabled(enabled)
@@ -1059,14 +1385,21 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("没有可清空的当前文件")
             return
 
-        source_id = str(item.data(Qt.UserRole))
+        item_kind = item.data(Qt.UserRole + 1)
+        item_id = str(item.data(Qt.UserRole))
+        if item_kind == "folder_entry":
+            entry = self._folder_entries.pop(item_id, None)
+            source_id = entry.source_id if entry is not None and entry.source_id else ""
+        else:
+            source_id = item_id
         row = self.source_list.row(item)
-        self.session.data_sources.pop(source_id, None)
+        if source_id:
+            self.session.data_sources.pop(source_id, None)
         for index in range(self.plot_browser.count()):
             page = self.plot_browser.widget(index)
             if not isinstance(page, PlotTabPage) or page.current_view_config is None:
                 continue
-            if any(curve.source_id == source_id for curve in page.current_view_config.curves):
+            if source_id and any(curve.source_id == source_id for curve in page.current_view_config.curves):
                 page.clear_plot_state()
                 self.session.views.pop(page.view_id, None)
 
@@ -1265,6 +1598,7 @@ class MainWindow(QMainWindow):
         self.export_png_action.setEnabled(enabled)
         self.import_csv_action.setEnabled(enabled)
         self.import_excel_action.setEnabled(enabled)
+        self.open_folder_action.setEnabled(enabled)
         self.plot_action.setEnabled(enabled)
         self.clear_plot_action.setEnabled(enabled)
         self.clear_current_file_action.setEnabled(enabled)
@@ -1323,6 +1657,16 @@ class MainWindow(QMainWindow):
         if self._export_thread is not None:
             self._cancel_export()
             QMessageBox.information(self, "正在导出", "导出任务仍在执行，已请求取消。请等待导出结束后再关闭窗口。")
+            event.ignore()
+            return
+        if self._metadata_thread is not None:
+            self._cancel_metadata_load()
+            QMessageBox.information(self, "正在读取表头", "表头读取任务仍在执行，已请求取消。请等待任务结束后再关闭窗口。")
+            event.ignore()
+            return
+        if self._data_load_thread is not None:
+            self._cancel_data_load()
+            QMessageBox.information(self, "正在加载数据", "数据加载任务仍在执行，已请求取消。请等待任务结束后再关闭窗口。")
             event.ignore()
             return
         size = self.size()

@@ -52,6 +52,7 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
 
     configure_qt_plugin_paths()
 
+    from PyQt5.QtCore import Qt
     from PyQt5.QtWidgets import QApplication
 
     from curve_viewer.ui.curve_config_panel import CurveConfigPanel
@@ -105,6 +106,11 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert hasattr(main_window, "export_current_plot_data")
     assert hasattr(main_window, "start_export_data")
     assert hasattr(main_window, "_set_export_actions_enabled")
+    assert hasattr(main_window, "select_data_folder")
+    assert hasattr(main_window, "load_folder_entries")
+    assert hasattr(main_window, "_start_metadata_load")
+    assert hasattr(main_window, "_start_data_load")
+    assert hasattr(main_window, "_ensure_folder_entry_ready_for_plot")
     assert hasattr(main_window, "plot_browser")
     assert hasattr(main_window, "create_plot_from_x_range")
     assert main_window.plot_browser.count() >= 1
@@ -115,6 +121,12 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     main_window._set_plot_prepare_actions_enabled(True)
     main_window._set_export_actions_enabled(False)
     main_window._set_export_actions_enabled(True)
+    folder_csv = tmp_path / "folder_sample.csv"
+    pd.DataFrame({"x": [1, 2], "y": [3.0, 4.0]}).to_csv(folder_csv, index=False)
+    entries = main_window.load_folder_entries(str(tmp_path))
+    assert [entry.file_name for entry in entries] == ["folder_sample.csv"]
+    assert main_window.source_list.count() == 1
+    assert main_window.source_list.item(0).data(Qt.UserRole + 1) == "folder_entry"
     plot_widget._apply_x_axis_metadata({"x_axis_mode": enums.X_AXIS_MODE_ABSOLUTE_DATETIME, "axis_label": "time"})
     assert getattr(plot_widget.x_axis, "autoSIPrefix", False) is False
     assert "x1e" not in plot_widget.x_axis.labelString()

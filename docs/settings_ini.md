@@ -73,6 +73,11 @@ recent_export_dir =
 [import]
 csv_encoding_order = utf-8-sig,utf-8,gb18030,gbk
 
+[folder]
+recent_folder_dir =
+include_subdirs = false
+auto_read_headers = false
+
 [logging]
 level = INFO
 ```
@@ -131,6 +136,14 @@ level = INFO
 | Field | Default | Type | Notes |
 | --- | --- | --- | --- |
 | `csv_encoding_order` | `utf-8-sig,utf-8,gb18030,gbk` | comma-separated strings | CSV import fallback order. |
+
+### `[folder]`
+
+| Field | Default | Type | Notes |
+| --- | --- | --- | --- |
+| `recent_folder_dir` | empty | string | Last folder selected in folder browser mode. |
+| `include_subdirs` | `false` | boolean | Whether folder scans include subdirectories. Default scans only the selected folder. |
+| `auto_read_headers` | `false` | boolean | Reserved switch for automatic metadata pre-read. Default is on-demand metadata loading. |
 
 ### `[logging]`
 
@@ -230,5 +243,6 @@ The INI file never saves:
 - PNG export contents;
 - project state;
 - large file history.
+- scanned folder file lists.
 
-Only recent import/export directories are stored.
+Only recent import/export/folder directories are stored.

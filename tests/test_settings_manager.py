@@ -28,6 +28,9 @@ def test_default_app_settings_can_be_created() -> None:
     assert settings.window_width == 1400
     assert settings.window_height == 900
     assert settings.csv_encoding_order == ("utf-8-sig", "utf-8", "gb18030", "gbk")
+    assert settings.recent_folder_dir == ""
+    assert settings.folder_include_subdirs is False
+    assert settings.folder_auto_read_headers is False
 
 
 def test_save_and_load_ini_roundtrip(tmp_path) -> None:
@@ -40,6 +43,9 @@ def test_save_and_load_ini_roundtrip(tmp_path) -> None:
     settings.plot_display.max_display_points = 12000
     settings.recent_import_dir = str(tmp_path / "import")
     settings.recent_export_dir = str(tmp_path / "export")
+    settings.recent_folder_dir = str(tmp_path / "folder")
+    settings.folder_include_subdirs = True
+    settings.folder_auto_read_headers = True
     settings.window_width = 1600
     settings.window_height = 1000
     settings.window_maximized = True
@@ -51,6 +57,8 @@ def test_save_and_load_ini_roundtrip(tmp_path) -> None:
     loaded = load_app_settings(path)
 
     assert config["app"]["settings_schema_version"] == "1"
+    assert config["folder"]["include_subdirs"] == "true"
+    assert config["folder"]["auto_read_headers"] == "true"
     assert loaded.settings_schema_version == SETTINGS_SCHEMA_VERSION
     assert loaded.plot_display.draw_mode == DRAW_MODE_LINE_POINTS
     assert loaded.plot_display.background_mode == BACKGROUND_BLACK
@@ -59,6 +67,9 @@ def test_save_and_load_ini_roundtrip(tmp_path) -> None:
     assert loaded.plot_display.max_display_points == 12000
     assert loaded.recent_import_dir.endswith("import")
     assert loaded.recent_export_dir.endswith("export")
+    assert loaded.recent_folder_dir.endswith("folder")
+    assert loaded.folder_include_subdirs is True
+    assert loaded.folder_auto_read_headers is True
     assert loaded.window_width == 1600
     assert loaded.window_height == 1000
     assert loaded.window_maximized is True
@@ -91,6 +102,9 @@ def test_missing_fields_fall_back_to_defaults(tmp_path) -> None:
     assert loaded.plot_display.background_mode == BACKGROUND_DEFAULT
     assert loaded.window_width == 1400
     assert loaded.csv_encoding_order == ("utf-8-sig", "utf-8", "gb18030", "gbk")
+    assert loaded.recent_folder_dir == ""
+    assert loaded.folder_include_subdirs is False
+    assert loaded.folder_auto_read_headers is False
 
 
 def test_missing_schema_version_is_treated_as_v1(tmp_path) -> None:
@@ -180,6 +194,11 @@ def test_bool_int_float_and_csv_encoding_parse(tmp_path) -> None:
                 "",
                 "[import]",
                 "csv_encoding_order = utf-8, gb18030, gbk",
+                "",
+                "[folder]",
+                f"recent_folder_dir = {tmp_path}",
+                "include_subdirs = yes",
+                "auto_read_headers = no",
             ]
         ),
         encoding="utf-8",
@@ -192,3 +211,6 @@ def test_bool_int_float_and_csv_encoding_parse(tmp_path) -> None:
     assert loaded.plot_display.default_line_width == 4.5
     assert loaded.plot_display.legend_font_size == 14
     assert loaded.csv_encoding_order == ("utf-8", "gb18030", "gbk")
+    assert loaded.recent_folder_dir == str(tmp_path)
+    assert loaded.folder_include_subdirs is True
+    assert loaded.folder_auto_read_headers is False

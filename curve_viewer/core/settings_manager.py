@@ -17,6 +17,9 @@ class AppSettings:
     plot_display: PlotDisplayOptions = field(default_factory=PlotDisplayOptions)
     recent_import_dir: str = ""
     recent_export_dir: str = ""
+    recent_folder_dir: str = ""
+    folder_include_subdirs: bool = False
+    folder_auto_read_headers: bool = False
     window_width: int = 1400
     window_height: int = 900
     window_maximized: bool = False
@@ -29,6 +32,9 @@ class AppSettings:
             plot_display=self.plot_display.normalized(),
             recent_import_dir=str(self.recent_import_dir or ""),
             recent_export_dir=str(self.recent_export_dir or ""),
+            recent_folder_dir=str(self.recent_folder_dir or ""),
+            folder_include_subdirs=bool(self.folder_include_subdirs),
+            folder_auto_read_headers=bool(self.folder_auto_read_headers),
             window_width=_parse_int(self.window_width, 1400, 640, 10000),
             window_height=_parse_int(self.window_height, 900, 480, 10000),
             window_maximized=bool(self.window_maximized),
@@ -137,6 +143,7 @@ def _settings_from_config(config: configparser.ConfigParser) -> AppSettings:
     window = config["window"] if config.has_section("window") else {}
     paths = config["paths"] if config.has_section("paths") else {}
     import_settings = config["import"] if config.has_section("import") else {}
+    folder_settings = config["folder"] if config.has_section("folder") else {}
     logging_settings = config["logging"] if config.has_section("logging") else {}
     return AppSettings(
         settings_schema_version=_parse_int(
@@ -148,6 +155,9 @@ def _settings_from_config(config: configparser.ConfigParser) -> AppSettings:
         plot_display=plot_display,
         recent_import_dir=paths.get("recent_import_dir", defaults.recent_import_dir),
         recent_export_dir=paths.get("recent_export_dir", defaults.recent_export_dir),
+        recent_folder_dir=folder_settings.get("recent_folder_dir", defaults.recent_folder_dir),
+        folder_include_subdirs=_parse_bool(folder_settings.get("include_subdirs"), defaults.folder_include_subdirs),
+        folder_auto_read_headers=_parse_bool(folder_settings.get("auto_read_headers"), defaults.folder_auto_read_headers),
         window_width=_parse_int(window.get("width"), defaults.window_width, 640, 10000),
         window_height=_parse_int(window.get("height"), defaults.window_height, 480, 10000),
         window_maximized=_parse_bool(window.get("maximized"), defaults.window_maximized),
@@ -174,6 +184,11 @@ def _settings_to_config(settings: AppSettings) -> configparser.ConfigParser:
     }
     config["import"] = {
         "csv_encoding_order": ",".join(normalized.csv_encoding_order),
+    }
+    config["folder"] = {
+        "recent_folder_dir": normalized.recent_folder_dir,
+        "include_subdirs": _bool_to_string(normalized.folder_include_subdirs),
+        "auto_read_headers": _bool_to_string(normalized.folder_auto_read_headers),
     }
     config["logging"] = {
         "level": normalized.log_level,

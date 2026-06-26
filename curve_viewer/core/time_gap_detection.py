@@ -21,6 +21,8 @@ class TimeGapConfig:
     enabled: bool = True
     factor: float = 10.0
     min_abs_gap: float | None = None
+    min_gap_seconds: float | None = None
+    max_regions: int | None = None
     use_local_median: bool = True
     local_window: int = 21
     require_monotonic_ratio: float = 0.95
@@ -71,8 +73,9 @@ def detect_time_gaps(
             base_dx = global_median
 
         threshold = cfg.factor * base_dx
-        if cfg.min_abs_gap is not None:
-            threshold = max(threshold, float(cfg.min_abs_gap))
+        min_gap = cfg.min_abs_gap if cfg.min_abs_gap is not None else cfg.min_gap_seconds
+        if min_gap is not None:
+            threshold = max(threshold, float(min_gap))
 
         if dxi > threshold:
             left_original = int(valid_idx[i])
@@ -87,6 +90,14 @@ def detect_time_gaps(
                     threshold=float(threshold),
                 )
             )
+
+    if cfg.max_regions is not None:
+        max_regions = max(0, int(cfg.max_regions))
+        if max_regions == 0:
+            return []
+        if len(gaps) > max_regions:
+            gaps = sorted(gaps, key=lambda gap: gap.dx, reverse=True)[:max_regions]
+            gaps = sorted(gaps, key=lambda gap: gap.left_index)
 
     return gaps
 

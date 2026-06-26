@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
@@ -41,6 +41,7 @@ from curve_viewer.core.plot_enums import (
     COLOR_SCHEME_SOFT,
     CURVE_NAME_FILE_X_Y,
     CURVE_NAME_Y_ONLY,
+    DOWNSAMPLE_NONE,
     DRAW_MODE_LINE,
     DRAW_MODE_LINE_POINTS,
     DRAW_MODE_POINTS,
@@ -66,6 +67,7 @@ from curve_viewer.ui.plot_prepare_worker import PlotPrepareRequest, PlotPrepareW
 from curve_viewer.ui.plot_tab_page import PlotTabPage
 from curve_viewer.ui.plot_view_settings_dialog import PlotViewSettingsDialog
 from curve_viewer.ui.plot_widget import DEFAULT_COLORS, HIGH_CONTRAST_COLORS, SOFT_COLORS
+from curve_viewer.ui.texts import downsample_method_label
 
 
 class MainWindow(QMainWindow):
@@ -89,6 +91,7 @@ class MainWindow(QMainWindow):
         self._plot_prepare_thread: QThread | None = None
         self._plot_prepare_worker: PlotPrepareWorker | None = None
         self._plot_prepare_preserve_view = False
+        self._plot_prepare_disable_actions = True
         self._last_plot_prepare_traceback = ""
         self._export_thread: QThread | None = None
         self._export_worker: ExportWorker | None = None
@@ -114,7 +117,7 @@ class MainWindow(QMainWindow):
         if self.app_settings.window_maximized:
             self.setWindowState(self.windowState() | Qt.WindowMaximized)
         self.setStatusBar(QStatusBar(self))
-        self.statusBar().showMessage("就绪")
+        self.statusBar().showMessage("灏辩华")
 
         self.source_list.currentItemChanged.connect(self._on_source_changed)
         self.plot_browser.current_page_changed.connect(self._on_plot_page_changed)
@@ -457,9 +460,6 @@ class MainWindow(QMainWindow):
         if not getattr(page, "_x_range_signal_connected", False):
             page.plot_widget.x_range_selection_changed.connect(self._on_x_range_selection_changed)
             page._x_range_signal_connected = True
-        if not getattr(page, "_x_view_range_signal_connected", False):
-            page.plot_widget.x_view_range_changed.connect(self._on_x_view_range_changed)
-            page._x_view_range_signal_connected = True
 
     def _on_x_range_selection_changed(self, selection) -> None:
         page = self._page_for_plot_widget(self.sender())
@@ -488,18 +488,62 @@ class MainWindow(QMainWindow):
         return None
 
     def _on_x_view_range_changed(self, view_range) -> None:
-        page = self._page_for_plot_widget(self.sender())
-        if page is None or page is not self.current_plot_page():
-            return
-        if self._plot_prepare_thread is not None:
-            return
-        if page.current_view_config is None or not page.current_view_config.curves:
-            return
-        data_source = self.session.get_data_source(page.current_source_id)
-        if data_source is None:
-            return
-        page.capture_view_range()
-        self.start_plot_prepare(data_source, page.current_view_config, preserve_view=True, page=page)
+        page = self._page_for_plot_widget(self.sender()) or self.current_plot_page()
+        if page is not None:
+            page.capture_view_range()
+
+    def _should_refresh_for_view_range(self, page: PlotTabPage, data_source: CurveDataSource, view_range) -> bool:
+        try:
+            x_min, x_max = float(view_range[0]), float(view_range[1])
+        except Exception:
+            return False
+        if not np.isfinite(x_min) or not np.isfinite(x_max) or x_max <= x_min:
+            return False
+
+        new_range = (x_min, x_max)
+        old_range = getattr(page, "_last_downsample_visible_range", None)
+        if old_range is not None:
+            old_min, old_max = old_range
+            old_width = max(abs(float(old_max) - float(old_min)), 1e-12)
+            new_width = abs(x_max - x_min)
+            width_change = abs(new_width - old_width) / old_width
+            center_shift = abs(((x_min + x_max) * 0.5) - ((old_min + old_max) * 0.5)) / old_width
+            if width_change < 0.15 and center_shift < 0.30:
+                return False
+
+        key = self._downsample_view_key(page, data_source, new_range)
+        if key == getattr(page, "_last_downsample_view_key", None):
+            return False
+        page._last_downsample_view_key = key
+        page._last_downsample_visible_range = new_range
+        return True
+
+    def _downsample_view_key(
+        self,
+        page: PlotTabPage,
+        data_source: CurveDataSource,
+        view_range: tuple[float, float],
+    ) -> tuple:
+        x_min, x_max = view_range
+        width = max(abs(x_max - x_min), 1e-12)
+        bucket = max(width / 100.0, 1e-12)
+        try:
+            pixel_width = max(1, int(page.plot_widget.plot_item.vb.width()))
+        except Exception:
+            pixel_width = max(1, int(page.plot_widget.width()))
+        return (
+            page.view_id,
+            data_source.source_id,
+            page.x_column,
+            tuple(page.y_columns),
+            page.display_options.x_axis_mode,
+            round(width, 9),
+            round(x_min / bucket),
+            round(x_max / bucket),
+            pixel_width // 80,
+            page.display_options.max_display_points,
+            page.x_range_filter,
+        )
 
     def _set_x_range_action_checked(self, checked: bool) -> None:
         blocker = QSignalBlocker(self.x_range_select_action)
@@ -1111,6 +1155,9 @@ class MainWindow(QMainWindow):
         view_config: PlotViewConfig,
         preserve_view: bool = False,
         page: PlotTabPage | None = None,
+        render_reason: str = "initial_plot",
+        use_visible_x_range: bool = False,
+        disable_actions: bool = True,
     ) -> None:
         if self._plot_prepare_thread is not None:
             self.statusBar().showMessage("当前正在准备绘图数据")
@@ -1124,7 +1171,13 @@ class MainWindow(QMainWindow):
         target_page.set_view_config(view_config)
         target_page.last_request_id = request_id
         target_page.display_options = target_page.display_options.normalized()
-        request = self.build_plot_prepare_request_from_state(target_page.state, data_source, request_id)
+        request = self.build_plot_prepare_request_from_state(
+            target_page.state,
+            data_source,
+            request_id,
+            render_reason=render_reason,
+            use_visible_x_range=use_visible_x_range,
+        )
         thread = QThread(self)
         worker = PlotPrepareWorker(request)
         worker.moveToThread(thread)
@@ -1132,8 +1185,10 @@ class MainWindow(QMainWindow):
         self._plot_prepare_thread = thread
         self._plot_prepare_worker = worker
         self._plot_prepare_preserve_view = preserve_view
+        self._plot_prepare_disable_actions = disable_actions
         self._last_plot_prepare_traceback = ""
-        self._set_plot_prepare_actions_enabled(False)
+        if disable_actions:
+            self._set_plot_prepare_actions_enabled(False)
         self.statusBar().showMessage("正在准备绘图数据...")
 
         thread.started.connect(worker.run)
@@ -1162,20 +1217,31 @@ class MainWindow(QMainWindow):
         page = self.plot_browser.get_plot_page(result.view_id)
         if page is None:
             self.statusBar().showMessage("绘图结果已丢弃：图页已关闭")
-            self._set_plot_prepare_actions_enabled(True)
+            if self._plot_prepare_disable_actions:
+                self._set_plot_prepare_actions_enabled(True)
             return
         if result.request_id and page.last_request_id != result.request_id:
             self.statusBar().showMessage("绘图结果已丢弃：请求已过期")
-            self._set_plot_prepare_actions_enabled(True)
+            if self._plot_prepare_disable_actions:
+                self._set_plot_prepare_actions_enabled(True)
             return
 
         self.statusBar().showMessage("正在绘制曲线...")
+        visible_range_empty = bool((result.x_axis_metadata or {}).get("visible_range_empty"))
         page.plot_widget.plot_prepared_curves(
             result,
             display_options=page.display_options,
-            preserve_view=self._plot_prepare_preserve_view,
+            preserve_view=self._plot_prepare_preserve_view and not visible_range_empty,
         )
         page.capture_view_range()
+        data_source = self.session.get_data_source(page.current_source_id)
+        if data_source is not None:
+            try:
+                x_range = tuple(float(value) for value in page.plot_widget.capture_view_range()[0])
+                page._last_downsample_visible_range = x_range
+                page._last_downsample_view_key = self._downsample_view_key(page, data_source, x_range)
+            except Exception:
+                pass
         page.dirty = False
         self._current_curve_payloads = list(result.curves) if page is self.current_plot_page() else []
         if page is self.current_plot_page():
@@ -1187,27 +1253,35 @@ class MainWindow(QMainWindow):
                 self.config_panel.update_curve_table(page.current_view_config.curves)
 
         warning = self._x_axis_warning(page)
+        method_label = downsample_method_label(page.display_options.downsample_method)
         summary = (
             f"绘图完成：{result.curve_count} 条曲线，"
             f"原始 {result.raw_point_count} 点，显示 {result.displayed_point_count} 点，"
-            f"用时 {result.elapsed_seconds:.2f} s"
+            f"抽稀算法 {method_label}，用时 {result.elapsed_seconds:.2f} s"
         )
+        if page.display_options.downsample_method == DOWNSAMPLE_NONE and result.displayed_point_count > 200000:
+            summary += "；当前为无抽稀模式，点数较大，可能影响交互性能"
         gap_count = int(getattr(result, "gap_count", 0) or 0)
         if gap_count:
             summary += f"，原始 X 缺口 {gap_count} 处"
+        if visible_range_empty:
+            summary = "当前可见范围内无数据，已恢复到完整数据范围"
         self.statusBar().showMessage(warning or summary)
-        self._set_plot_prepare_actions_enabled(True)
+        if self._plot_prepare_disable_actions:
+            self._set_plot_prepare_actions_enabled(True)
 
     def _on_plot_prepare_failed(self, summary: str, details: str) -> None:
         self._last_plot_prepare_traceback = details
         print(details)
         self.statusBar().showMessage(f"绘图数据准备失败: {summary}")
-        self._set_plot_prepare_actions_enabled(True)
+        if self._plot_prepare_disable_actions:
+            self._set_plot_prepare_actions_enabled(True)
         QMessageBox.warning(self, "绘图失败", f"绘图数据准备失败: {summary}")
 
     def _on_plot_prepare_cancelled(self) -> None:
         self.statusBar().showMessage("绘图已取消")
-        self._set_plot_prepare_actions_enabled(True)
+        if self._plot_prepare_disable_actions:
+            self._set_plot_prepare_actions_enabled(True)
 
     def _on_plot_prepare_thread_finished(self) -> None:
         self._plot_prepare_thread = None
@@ -1553,6 +1627,8 @@ class MainWindow(QMainWindow):
         state: PlotViewState,
         data_source: CurveDataSource,
         request_id: str | None = None,
+        render_reason: str = "initial_plot",
+        use_visible_x_range: bool = False,
     ) -> PlotPrepareRequest:
         page = self.plot_browser.get_plot_page(state.view_id)
         visible_x_range = None
@@ -1578,7 +1654,9 @@ class MainWindow(QMainWindow):
             view_id=state.view_id,
             request_id=request_id or state.latest_request_id,
             x_range_filter=state.x_range_filter,
-            visible_x_range=visible_x_range,
+            visible_x_range=visible_x_range if use_visible_x_range else None,
+            use_visible_x_range=use_visible_x_range,
+            render_reason=render_reason,
             pixel_width=pixel_width,
         )
 
@@ -1617,7 +1695,7 @@ class MainWindow(QMainWindow):
             self._export_progress_dialog = None
 
     def _on_export_started(self, path: str) -> None:
-        self.statusBar().showMessage(f"开始导出: {Path(path).name}")
+        self.statusBar().showMessage(f"开始导出 {Path(path).name}")
 
     def _on_export_progress(self, message: str) -> None:
         self.statusBar().showMessage(message)
@@ -1629,7 +1707,7 @@ class MainWindow(QMainWindow):
         self._set_export_actions_enabled(True)
         self.app_settings.recent_export_dir = str(Path(path).resolve().parent)
         self._save_app_settings()
-        self.statusBar().showMessage(f"已导出数据: {path} ({row_count} 行, {column_count} 列)")
+        self.statusBar().showMessage(f"已导出数据 {path} ({row_count} 行, {column_count} 列)")
 
     def _on_export_failed(self, summary: str, details: str) -> None:
         self._last_export_traceback = details

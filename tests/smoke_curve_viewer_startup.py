@@ -90,6 +90,8 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
         "clear_x_range_selection",
         "get_x_range_selection",
         "set_x_range_selection",
+        "set_gap_regions",
+        "clear_gap_regions",
     ):
         assert hasattr(plot_widget, method_name)
 
@@ -143,6 +145,22 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert request.request_id == "request-smoke"
     assert request.x_column == "x"
     assert request.y_columns == ["y"]
+    assert request.use_visible_x_range is False
+    assert request.visible_x_range is None
+    page._last_downsample_visible_range = (0.0, 100.0)
+    page._last_downsample_view_key = main_window._downsample_view_key(page, data_source, (0.0, 100.0))
+    assert main_window._should_refresh_for_view_range(page, data_source, (5.0, 105.0)) is False
+    calls = []
+
+    def fake_start_plot_prepare(*args, **kwargs):
+        calls.append(kwargs)
+
+    main_window.start_plot_prepare = fake_start_plot_prepare
+    main_window._plot_prepare_thread = None
+    page._last_downsample_visible_range = (0.0, 100.0)
+    page._last_downsample_view_key = main_window._downsample_view_key(page, data_source, (0.0, 100.0))
+    main_window._on_x_view_range_changed((0.0, 50.0))
+    assert calls == []
     plot_widget._apply_x_axis_metadata({"x_axis_mode": enums.X_AXIS_MODE_ABSOLUTE_DATETIME, "axis_label": "time"})
     assert getattr(plot_widget.x_axis, "autoSIPrefix", False) is False
     assert "x1e" not in plot_widget.x_axis.labelString()
@@ -160,7 +178,7 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert "x0.001" not in plot_widget.x_axis.labelString()
     plot_widget._apply_x_axis_metadata({"x_axis_mode": enums.X_AXIS_MODE_RAW, "axis_label": "x"})
     assert getattr(plot_widget.x_axis, "autoSIPrefix", True) is True
-    assert settings_dialog.tabs.count() == 3
+    assert settings_dialog.tabs.count() == 4
     assert settings_dialog.draw_mode_combo.currentData() in enums.VALID_DRAW_MODES
     assert settings_dialog.background_mode_combo.currentData() in enums.VALID_BACKGROUND_MODES
     assert settings_dialog.name_format_combo.currentData() in enums.VALID_CURVE_NAME_FORMATS
@@ -168,12 +186,19 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert settings_dialog.legend_position_combo.currentData() in enums.VALID_LEGEND_POSITIONS
     assert settings_dialog.nan_policy_combo.currentData() in enums.VALID_NAN_POLICIES
     assert settings_dialog.color_scheme_combo.currentData() in enums.VALID_COLOR_SCHEMES
+    assert settings_dialog.downsample_method_combo.currentData() in enums.VALID_DOWNSAMPLE_METHODS
     settings_dialog.default_line_width_spin.setValue(3.5)
     settings_dialog.default_symbol_size_spin.setValue(9)
     settings_dialog.max_display_points_spin.setValue(12000)
     settings_dialog.legend_font_size_spin.setValue(12)
+    settings_dialog.gap_factor_spin.setValue(18.0)
+    settings_dialog.gap_min_seconds_spin.setValue(180.0)
+    settings_dialog.gap_max_regions_spin.setValue(20)
     settings_dialog.x_axis_mode_combo.setCurrentIndex(
         settings_dialog.x_axis_mode_combo.findData(enums.X_AXIS_MODE_RELATIVE_HOURS)
+    )
+    settings_dialog.downsample_method_combo.setCurrentIndex(
+        settings_dialog.downsample_method_combo.findData(enums.DOWNSAMPLE_LTTB)
     )
     settings_dialog.plot_title_edit.setText("Test title")
     settings_dialog.show_title_checkbox.setChecked(True)
@@ -182,10 +207,18 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert options.default_symbol_size == 9
     assert options.max_display_points == 12000
     assert options.legend_font_size == 12
+    assert options.gap_factor == 18.0
+    assert options.gap_min_seconds == 180.0
+    assert options.gap_max_regions == 20
     assert options.x_axis_mode == enums.X_AXIS_MODE_RELATIVE_HOURS
+    assert options.downsample_method == enums.DOWNSAMPLE_LTTB
     assert options.plot_title == "Test title"
     assert options.show_title is True
     assert settings_dialog.display_options().curve_name_format == "file_y"
+    refresh_calls = []
+    main_window.refresh_current_plot = lambda preserve_view=True: refresh_calls.append(preserve_view) or True
+    main_window.apply_plot_display_options(options, refresh_current_plot=True, save_settings=False)
+    assert refresh_calls == [True]
 
     settings_dialog.close()
     plot_widget.close()

@@ -5,6 +5,14 @@ from typing import Iterable
 
 import numpy as np
 
+from curve_viewer.core.plot_enums import (
+    DOWNSAMPLE_LTTB,
+    DOWNSAMPLE_MIN_MAX,
+    DOWNSAMPLE_NONE,
+    DOWNSAMPLE_STRIDE,
+    normalize_downsample_method,
+)
+
 
 @dataclass(frozen=True)
 class DownsampleConfig:
@@ -15,6 +23,95 @@ class DownsampleConfig:
     preserve_min_max: bool = True
     preserve_first_last: bool = True
     log_x: bool = False
+
+
+def downsample_indices_for_display(
+    x: Iterable[float],
+    y: Iterable[float],
+    *,
+    x_min: float,
+    x_max: float,
+    pixel_width: int,
+    max_points: int,
+    method: str,
+    mandatory_indices: Iterable[int] | None = None,
+    config: DownsampleConfig | None = None,
+) -> np.ndarray:
+    """Return original row indices for the selected display downsampling method."""
+    normalized = normalize_downsample_method(method)
+    x_arr = np.asarray(list(x), dtype=float)
+    y_arr = np.asarray(list(y), dtype=float)
+    if x_arr.shape[0] != y_arr.shape[0]:
+        raise ValueError("x and y must have the same length.")
+
+    mandatory = _valid_index_array(mandatory_indices, len(x_arr))
+    if x_arr.size == 0:
+        return mandatory
+
+    left = float(min(x_min, x_max))
+    right = float(max(x_min, x_max))
+    finite = np.isfinite(x_arr) & np.isfinite(y_arr) & (x_arr >= left) & (x_arr <= right)
+    visible_idx = np.flatnonzero(finite)
+    if visible_idx.size == 0:
+        return mandatory
+
+    max_points = max(2, int(max_points))
+    if normalized == DOWNSAMPLE_NONE or visible_idx.size <= max_points:
+        return np.union1d(visible_idx, mandatory)
+
+    if normalized == DOWNSAMPLE_STRIDE:
+        return np.union1d(_stride_indices(visible_idx, max_points), mandatory)
+
+    if normalized == DOWNSAMPLE_LTTB:
+        return np.union1d(_lttb_indices(x_arr, y_arr, visible_idx, max_points), mandatory)
+
+    cfg = config or DownsampleConfig(max_points_without_downsample=max_points)
+    cfg = DownsampleConfig(
+        enabled=cfg.enabled,
+        max_points_without_downsample=max_points,
+        points_per_pixel=cfg.points_per_pixel,
+        min_bins=cfg.min_bins,
+        preserve_min_max=cfg.preserve_min_max,
+        preserve_first_last=cfg.preserve_first_last,
+        log_x=cfg.log_x,
+    )
+    return adaptive_downsample_indices(
+        x_arr,
+        y_arr,
+        x_min=left,
+        x_max=right,
+        pixel_width=pixel_width,
+        config=cfg,
+        mandatory_indices=mandatory,
+    )
+
+
+def downsample_for_display(
+    x: Iterable[float],
+    y: Iterable[float],
+    max_points: int,
+    method: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return display-only x/y arrays for a complete series."""
+    x_arr = np.asarray(list(x), dtype=float)
+    y_arr = np.asarray(list(y), dtype=float)
+    if x_arr.shape[0] != y_arr.shape[0]:
+        raise ValueError("x and y must have the same length.")
+    if x_arr.size == 0:
+        return x_arr.copy(), y_arr.copy()
+    finite_x = x_arr[np.isfinite(x_arr)]
+    if finite_x.size == 0:
+        return np.array([], dtype=float), np.array([], dtype=float)
+    indices = downsample_indices_for_display(
+        x_arr,
+        y_arr,
+        x_min=float(np.nanmin(finite_x)),
+        x_max=float(np.nanmax(finite_x)),
+        pixel_width=max(1, int(max_points)),
+        max_points=max_points,
+        method=method,
+    )
+    return x_arr[indices].copy(), y_arr[indices].copy()
 
 
 def adaptive_downsample_indices(
@@ -106,6 +203,58 @@ def adaptive_downsample_indices(
     result = np.union1d(result, mandatory)
     result = result[(result >= 0) & (result < len(x_arr))]
     return result
+
+
+def _stride_indices(visible_idx: np.ndarray, max_points: int) -> np.ndarray:
+    if visible_idx.size <= max_points:
+        return visible_idx.copy()
+    positions = np.linspace(0, visible_idx.size - 1, max_points)
+    return np.unique(visible_idx[np.rint(positions).astype(int)])
+
+
+def _lttb_indices(x_arr: np.ndarray, y_arr: np.ndarray, visible_idx: np.ndarray, max_points: int) -> np.ndarray:
+    if visible_idx.size <= max_points:
+        return visible_idx.copy()
+    if max_points <= 2:
+        return np.asarray([visible_idx[0], visible_idx[-1]], dtype=int)
+
+    sampled = [int(visible_idx[0])]
+    bucket_count = max_points - 2
+    bucket_size = (visible_idx.size - 2) / bucket_count
+    a_pos = 0
+
+    for bucket in range(bucket_count):
+        start = int(np.floor(bucket * bucket_size)) + 1
+        end = int(np.floor((bucket + 1) * bucket_size)) + 1
+        end = min(end, visible_idx.size - 1)
+        if start >= end:
+            continue
+
+        next_start = int(np.floor((bucket + 1) * bucket_size)) + 1
+        next_end = int(np.floor((bucket + 2) * bucket_size)) + 1
+        next_end = min(next_end, visible_idx.size)
+        next_bucket = visible_idx[next_start:next_end]
+        if next_bucket.size:
+            avg_x = float(np.nanmean(x_arr[next_bucket]))
+            avg_y = float(np.nanmean(y_arr[next_bucket]))
+        else:
+            avg_x = float(x_arr[visible_idx[-1]])
+            avg_y = float(y_arr[visible_idx[-1]])
+
+        a_idx = int(visible_idx[a_pos])
+        bucket_idx = visible_idx[start:end]
+        area = np.abs(
+            (x_arr[a_idx] - avg_x) * (y_arr[bucket_idx] - y_arr[a_idx])
+            - (x_arr[a_idx] - x_arr[bucket_idx]) * (avg_y - y_arr[a_idx])
+        )
+        chosen_local = int(np.nanargmax(area)) if area.size else 0
+        chosen_pos = start + chosen_local
+        chosen_idx = int(visible_idx[chosen_pos])
+        sampled.append(chosen_idx)
+        a_pos = chosen_pos
+
+    sampled.append(int(visible_idx[-1]))
+    return np.asarray(sorted(set(sampled)), dtype=int)
 
 
 def build_display_mandatory_indices(

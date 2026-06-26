@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
@@ -30,6 +30,10 @@ from curve_viewer.core.plot_enums import (
     CURVE_NAME_FILE_X_Y,
     CURVE_NAME_FILE_Y,
     CURVE_NAME_Y_ONLY,
+    DOWNSAMPLE_LTTB,
+    DOWNSAMPLE_MIN_MAX,
+    DOWNSAMPLE_NONE,
+    DOWNSAMPLE_STRIDE,
     DRAW_MODE_LINE,
     DRAW_MODE_LINE_POINTS,
     DRAW_MODE_POINTS,
@@ -50,6 +54,7 @@ from curve_viewer.ui.texts import (
     background_label,
     color_scheme_label,
     curve_name_format_label,
+    downsample_method_label,
     draw_mode_label,
     legend_position_label,
     nan_policy_label,
@@ -68,6 +73,7 @@ class PlotViewSettingsDialog(QDialog):
     LEGEND_POSITIONS = [LEGEND_TOP_RIGHT, LEGEND_TOP_LEFT, LEGEND_BOTTOM_RIGHT, LEGEND_BOTTOM_LEFT]
     NAN_POLICIES = [NAN_POLICY_BREAK, NAN_POLICY_CONNECT]
     COLOR_SCHEMES = [COLOR_SCHEME_DEFAULT, COLOR_SCHEME_HIGH_CONTRAST, COLOR_SCHEME_SOFT]
+    DOWNSAMPLE_METHODS = [DOWNSAMPLE_NONE, DOWNSAMPLE_STRIDE, DOWNSAMPLE_MIN_MAX, DOWNSAMPLE_LTTB]
     X_AXIS_MODES = [
         X_AXIS_MODE_RAW,
         X_AXIS_MODE_ABSOLUTE_DATETIME,
@@ -94,6 +100,17 @@ class PlotViewSettingsDialog(QDialog):
         self.y_axis_title_edit = QLineEdit()
         self.grid_alpha_slider = QSlider(Qt.Horizontal)
         self.grid_alpha_slider.setRange(0, 100)
+        self.show_time_gaps_checkbox = QCheckBox("显示时间缺口标识")
+        self.gap_factor_spin = QDoubleSpinBox()
+        self.gap_factor_spin.setRange(2.0, 100.0)
+        self.gap_factor_spin.setSingleStep(1.0)
+        self.gap_factor_spin.setDecimals(1)
+        self.gap_min_seconds_spin = QDoubleSpinBox()
+        self.gap_min_seconds_spin.setRange(0.0, 86400.0)
+        self.gap_min_seconds_spin.setSingleStep(10.0)
+        self.gap_min_seconds_spin.setDecimals(1)
+        self.gap_max_regions_spin = QSpinBox()
+        self.gap_max_regions_spin.setRange(0, 1000)
 
         self.default_line_width_spin = QDoubleSpinBox()
         self.default_line_width_spin.setRange(1.0, 6.0)
@@ -108,6 +125,11 @@ class PlotViewSettingsDialog(QDialog):
         self.max_display_points_spin = QSpinBox()
         self.max_display_points_spin.setRange(1000, 200000)
         self.max_display_points_spin.setSingleStep(1000)
+        self.downsample_method_combo = QComboBox()
+        populate_combo(
+            self.downsample_method_combo,
+            [(key, downsample_method_label(key)) for key in self.DOWNSAMPLE_METHODS],
+        )
         self.name_format_combo = QComboBox()
         populate_combo(self.name_format_combo, [(key, curve_name_format_label(key)) for key in self.NAME_FORMATS])
 
@@ -128,6 +150,7 @@ class PlotViewSettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         self.tabs.addTab(self._build_plot_area_tab(), "绘图区")
         self.tabs.addTab(self._build_data_tab(), "数据绘制")
+        self.tabs.addTab(self._build_gap_tab(), "时间缺口")
         self.tabs.addTab(self._build_legend_tab(), "图例与渲染")
         layout.addWidget(self.tabs)
         layout.addWidget(self._build_toolbar_summary_group())
@@ -152,6 +175,19 @@ class PlotViewSettingsDialog(QDialog):
         form.addRow("网格强度", self.grid_alpha_slider)
         return widget
 
+    def _build_gap_tab(self) -> QWidget:
+        widget = QWidget()
+        form = QFormLayout(widget)
+        form.addRow("", self.show_time_gaps_checkbox)
+        form.addRow("最小缺口倍数", self.gap_factor_spin)
+        form.addRow("最小缺口时长（秒）", self.gap_min_seconds_spin)
+        form.addRow("最大显示缺口数量", self.gap_max_regions_spin)
+        form.addRow(
+            "",
+            QLabel("仅显示明显大于正常采样间隔的时间空段；过多缺口标识会影响绘图性能。"),
+        )
+        return widget
+
     def _build_data_tab(self) -> QWidget:
         widget = QWidget()
         form = QFormLayout(widget)
@@ -160,6 +196,7 @@ class PlotViewSettingsDialog(QDialog):
         form.addRow("绘制方式", self.draw_mode_combo)
         form.addRow("空值处理", self.nan_policy_combo)
         form.addRow("最大显示点数", self.max_display_points_spin)
+        form.addRow("抽稀算法", self.downsample_method_combo)
         form.addRow("曲线名称显示格式", self.name_format_combo)
         return widget
 
@@ -187,12 +224,17 @@ class PlotViewSettingsDialog(QDialog):
         self.x_axis_title_edit.setText(normalized.x_axis_title)
         self.y_axis_title_edit.setText(normalized.y_axis_title)
         self.grid_alpha_slider.setValue(int(normalized.grid_alpha * 100))
+        self.show_time_gaps_checkbox.setChecked(normalized.show_time_gaps)
+        self.gap_factor_spin.setValue(normalized.gap_factor)
+        self.gap_min_seconds_spin.setValue(normalized.gap_min_seconds)
+        self.gap_max_regions_spin.setValue(normalized.gap_max_regions)
 
         self.default_line_width_spin.setValue(normalized.default_line_width)
         self.default_symbol_size_spin.setValue(normalized.default_symbol_size)
         self._set_combo_value(self.draw_mode_combo, normalized.draw_mode)
         self._set_combo_value(self.nan_policy_combo, normalized.nan_policy)
         self.max_display_points_spin.setValue(normalized.max_display_points)
+        self._set_combo_value(self.downsample_method_combo, normalized.downsample_method)
         self._set_combo_value(self.name_format_combo, normalized.curve_name_format)
 
         self.antialias_checkbox.setChecked(normalized.antialias)
@@ -214,12 +256,17 @@ class PlotViewSettingsDialog(QDialog):
         options.x_axis_title = self.x_axis_title_edit.text()
         options.y_axis_title = self.y_axis_title_edit.text()
         options.grid_alpha = float(self.grid_alpha_slider.value()) / 100.0
+        options.show_time_gaps = self.show_time_gaps_checkbox.isChecked()
+        options.gap_factor = float(self.gap_factor_spin.value())
+        options.gap_min_seconds = float(self.gap_min_seconds_spin.value())
+        options.gap_max_regions = int(self.gap_max_regions_spin.value())
 
         options.default_line_width = float(self.default_line_width_spin.value())
         options.default_symbol_size = int(self.default_symbol_size_spin.value())
         options.draw_mode = self._combo_key(self.draw_mode_combo)
         options.nan_policy = self._combo_key(self.nan_policy_combo)
         options.max_display_points = int(self.max_display_points_spin.value())
+        options.downsample_method = self._combo_key(self.downsample_method_combo)
         options.curve_name_format = self._combo_key(self.name_format_combo)
 
         options.antialias = self.antialias_checkbox.isChecked()

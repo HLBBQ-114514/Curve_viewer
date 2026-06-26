@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pandas as pd
+import numpy as np
 
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions
 from curve_viewer.core.plot_enums import X_AXIS_MODE_ABSOLUTE_DATETIME, X_AXIS_MODE_RAW, X_AXIS_MODE_RELATIVE_HOURS, Y_AXIS_RIGHT
@@ -166,6 +167,7 @@ def test_prepare_plot_data_breaks_original_x_gaps_without_mutating_dataframe() -
     result = prepare_plot_data(request)
 
     assert result.gap_count == 1
+    assert result.gap_ranges == [(2.0, 50.0)]
     assert result.curves[0].gap_count == 1
     assert result.curves[0].displayed_point_count == 5
     assert result.curves[0].x_values.size > result.curves[0].displayed_point_count
@@ -173,10 +175,68 @@ def test_prepare_plot_data_breaks_original_x_gaps_without_mutating_dataframe() -
     pd.testing.assert_frame_equal(dataframe, original)
 
 
+def test_prepare_plot_data_skips_gap_ranges_when_disabled() -> None:
+    dataframe = pd.DataFrame({"x": [0.0, 1.0, 2.0, 50.0, 51.0], "y": [1.0, 2.0, 3.0, 4.0, 5.0]})
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RAW, max_display_points=1000, show_time_gaps=False)
+    curve = PlotCurveConfig(source_id="source-1", x_column="x", y_column="y", display_name="y")
+    request = PlotPrepareRequest(
+        source_id="source-1",
+        file_name="sample.csv",
+        dataframe=dataframe,
+        x_column="x",
+        y_columns=["y"],
+        curve_configs={curve.curve_id: curve},
+        display_options=options,
+        view_id="view-1",
+        request_id="request-1",
+    )
+
+    result = prepare_plot_data(request)
+
+    assert result.gap_count == 0
+    assert result.gap_ranges == []
+    assert result.curves[0].gap_count == 0
+    assert not np.isnan(result.curves[0].x_values).any()
+
+
+def test_prepare_plot_data_limits_gap_ranges_to_largest_regions() -> None:
+    dataframe = pd.DataFrame(
+        {
+            "x": [0.0, 1.0, 20.0, 21.0, 100.0, 101.0, 300.0],
+            "y": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+        }
+    )
+    options = PlotDisplayOptions(
+        x_axis_mode=X_AXIS_MODE_RAW,
+        max_display_points=1000,
+        gap_factor=2.0,
+        gap_max_regions=1,
+    )
+    curve = PlotCurveConfig(source_id="source-1", x_column="x", y_column="y", display_name="y")
+    request = PlotPrepareRequest(
+        source_id="source-1",
+        file_name="sample.csv",
+        dataframe=dataframe,
+        x_column="x",
+        y_columns=["y"],
+        curve_configs={curve.curve_id: curve},
+        display_options=options,
+        view_id="view-1",
+        request_id="request-1",
+    )
+
+    result = prepare_plot_data(request)
+
+    assert result.gap_count == 1
+    assert result.gap_ranges == [(101.0, 300.0)]
+
+
 def test_prepare_plot_data_local_visible_range_shows_full_points_under_threshold() -> None:
     options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RAW, max_display_points=100)
     request = _request(options, point_count=1000)
     request.visible_x_range = (20.0, 30.0)
+    request.use_visible_x_range = True
+    request.render_reason = "view_range_changed"
     request.pixel_width = 100
 
     result = prepare_plot_data(request)
@@ -184,3 +244,47 @@ def test_prepare_plot_data_local_visible_range_shows_full_points_under_threshold
     assert result.raw_point_count == 1000
     assert result.curves[0].displayed_point_count == 11
     assert result.curves[0].x_values.tolist() == [float(i) for i in range(20, 31)]
+
+
+def test_absolute_datetime_initial_plot_ignores_default_widget_range() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_ABSOLUTE_DATETIME, max_display_points=5000)
+    request = _request(options, point_count=20)
+    request.visible_x_range = (0.0, 1.0)
+    request.use_visible_x_range = False
+    request.render_reason = "initial_plot"
+
+    result = prepare_plot_data(request)
+
+    assert result.curve_count == 1
+    assert result.displayed_point_count == 20
+    assert result.curves[0].x_values[0] > 1_000_000_000
+    assert result.x_axis_metadata["use_visible_x_range"] is False
+
+
+def test_relative_hours_initial_plot_ignores_default_widget_range() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RELATIVE_HOURS, max_display_points=5000)
+    request = _request(options, point_count=20)
+    request.visible_x_range = (0.0, 1.0)
+    request.use_visible_x_range = False
+    request.render_reason = "initial_plot"
+
+    result = prepare_plot_data(request)
+
+    assert result.curve_count == 1
+    assert result.displayed_point_count == 20
+    assert result.curves[0].x_values[0] == 0
+
+
+def test_visible_range_with_no_overlap_warns_and_falls_back_to_full_range() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_ABSOLUTE_DATETIME, max_display_points=5000)
+    request = _request(options, point_count=20)
+    request.visible_x_range = (0.0, 1.0)
+    request.use_visible_x_range = True
+    request.render_reason = "view_range_changed"
+
+    result = prepare_plot_data(request)
+
+    assert result.curve_count == 1
+    assert result.displayed_point_count == 20
+    assert result.x_axis_metadata["visible_range_empty"] is True
+    assert any("Current visible range contains no data" in warning for warning in result.warnings)

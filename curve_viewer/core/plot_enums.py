@@ -85,6 +85,17 @@ VALID_X_AXIS_MODES = {
     X_AXIS_MODE_RELATIVE_DAYS,
 }
 
+DOWNSAMPLE_NONE = "none"
+DOWNSAMPLE_STRIDE = "stride"
+DOWNSAMPLE_MIN_MAX = "min_max"
+DOWNSAMPLE_LTTB = "lttb"
+VALID_DOWNSAMPLE_METHODS = {
+    DOWNSAMPLE_NONE,
+    DOWNSAMPLE_STRIDE,
+    DOWNSAMPLE_MIN_MAX,
+    DOWNSAMPLE_LTTB,
+}
+
 DRAW_MODE_ALIASES = {
     "线": DRAW_MODE_LINE,
     "点": DRAW_MODE_POINTS,
@@ -198,6 +209,25 @@ Y_AXIS_ALIASES = {
     "right axis": Y_AXIS_RIGHT,
 }
 
+DOWNSAMPLE_METHOD_ALIASES = {
+    "无抽稀": DOWNSAMPLE_NONE,
+    "不抽稀": DOWNSAMPLE_NONE,
+    "等间隔抽稀": DOWNSAMPLE_STRIDE,
+    "步长抽稀": DOWNSAMPLE_STRIDE,
+    "Min-Max 包络抽稀": DOWNSAMPLE_MIN_MAX,
+    "min-max 包络抽稀": DOWNSAMPLE_MIN_MAX,
+    "包络抽稀": DOWNSAMPLE_MIN_MAX,
+    "LTTB 趋势抽稀": DOWNSAMPLE_LTTB,
+    "lttb 趋势抽稀": DOWNSAMPLE_LTTB,
+    "none": DOWNSAMPLE_NONE,
+    "no downsample": DOWNSAMPLE_NONE,
+    "stride": DOWNSAMPLE_STRIDE,
+    "min_max": DOWNSAMPLE_MIN_MAX,
+    "min max": DOWNSAMPLE_MIN_MAX,
+    "min-max": DOWNSAMPLE_MIN_MAX,
+    "lttb": DOWNSAMPLE_LTTB,
+}
+
 
 def _normalize(value: object, valid_values: set[str], aliases: Mapping[str, str], default: str) -> str:
     if value is None:
@@ -250,3 +280,7 @@ def normalize_x_axis_mode(value: object) -> str:
 
 def normalize_y_axis(value: object) -> str:
     return _normalize(value, VALID_Y_AXES, Y_AXIS_ALIASES, Y_AXIS_LEFT)
+
+
+def normalize_downsample_method(value: object) -> str:
+    return _normalize(value, VALID_DOWNSAMPLE_METHODS, DOWNSAMPLE_METHOD_ALIASES, DOWNSAMPLE_MIN_MAX)

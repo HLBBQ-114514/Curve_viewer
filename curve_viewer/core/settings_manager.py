@@ -100,12 +100,17 @@ def plot_display_options_to_dict(options: PlotDisplayOptions) -> dict[str, str]:
         "draw_mode": normalized.draw_mode,
         "nan_policy": normalized.nan_policy,
         "max_display_points": str(normalized.max_display_points),
+        "downsample_method": normalized.downsample_method,
         "curve_name_format": normalized.curve_name_format,
         "legend_position": normalized.legend_position,
         "legend_font_size": str(normalized.legend_font_size),
         "color_scheme": normalized.color_scheme,
         "x_axis_mode": normalized.x_axis_mode,
         "datetime_display_format": normalized.datetime_display_format,
+        "show_time_gaps": _bool_to_string(normalized.show_time_gaps),
+        "gap_factor": str(normalized.gap_factor),
+        "gap_min_seconds": str(normalized.gap_min_seconds),
+        "gap_max_regions": str(normalized.gap_max_regions),
     }
 
 
@@ -127,12 +132,17 @@ def plot_display_options_from_mapping(mapping: Mapping[str, str]) -> PlotDisplay
         draw_mode=mapping.get("draw_mode", defaults.draw_mode),
         nan_policy=mapping.get("nan_policy", defaults.nan_policy),
         max_display_points=_parse_int(mapping.get("max_display_points"), defaults.max_display_points),
+        downsample_method=mapping.get("downsample_method", defaults.downsample_method),
         curve_name_format=mapping.get("curve_name_format", defaults.curve_name_format),
         legend_position=mapping.get("legend_position", defaults.legend_position),
         legend_font_size=_parse_int(mapping.get("legend_font_size"), defaults.legend_font_size),
         color_scheme=mapping.get("color_scheme", defaults.color_scheme),
         x_axis_mode=mapping.get("x_axis_mode", defaults.x_axis_mode),
         datetime_display_format=mapping.get("datetime_display_format", defaults.datetime_display_format),
+        show_time_gaps=_parse_bool(mapping.get("show_time_gaps"), defaults.show_time_gaps),
+        gap_factor=_parse_float(mapping.get("gap_factor"), defaults.gap_factor),
+        gap_min_seconds=_parse_float(mapping.get("gap_min_seconds"), defaults.gap_min_seconds),
+        gap_max_regions=_parse_int(mapping.get("gap_max_regions"), defaults.gap_max_regions),
     )
 
 

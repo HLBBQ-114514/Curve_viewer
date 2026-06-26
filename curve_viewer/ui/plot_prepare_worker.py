@@ -12,11 +12,11 @@ from PyQt5.QtCore import QObject, pyqtSignal, pyqtSlot
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions
 from curve_viewer.core.display_downsample import (
     DownsampleConfig,
-    adaptive_downsample_indices,
     build_display_mandatory_indices,
+    downsample_indices_for_display,
 )
-from curve_viewer.core.plot_enums import DRAW_MODE_POINTS, NAN_POLICY_BREAK, NAN_POLICY_CONNECT, normalize_y_axis
-from curve_viewer.core.time_gap_detection import build_gap_broken_line_arrays, detect_time_gaps
+from curve_viewer.core.plot_enums import DOWNSAMPLE_NONE, DRAW_MODE_POINTS, NAN_POLICY_BREAK, NAN_POLICY_CONNECT, X_AXIS_MODE_RAW, normalize_y_axis
+from curve_viewer.core.time_gap_detection import TimeGapConfig, build_gap_broken_line_arrays, detect_time_gaps
 from curve_viewer.core.time_convert import convert_x_series_for_plot
 
 
@@ -33,6 +33,8 @@ class PlotPrepareRequest:
     request_id: str = ""
     x_range_filter: tuple[float, float] | None = None
     visible_x_range: tuple[float, float] | None = None
+    use_visible_x_range: bool = False
+    render_reason: str = ""
     pixel_width: int = 300
 
 
@@ -72,6 +74,7 @@ class PlotPrepareResult:
     warnings: list[str]
     gap_count: int = 0
     max_gap: float = 0.0
+    gap_ranges: list[tuple[float, float]] | None = None
 
 
 class PlotPrepareWorker(QObject):
@@ -125,13 +128,26 @@ def prepare_plot_data(
     warning = x_axis_metadata.get("warning")
     if warning:
         warnings.append(str(warning))
+    x_axis_metadata["data_x_range"] = _finite_x_range(x_values)
+    x_axis_metadata["visible_x_range"] = request.visible_x_range
+    x_axis_metadata["use_visible_x_range"] = bool(request.use_visible_x_range)
+    x_axis_metadata["render_reason"] = request.render_reason
     x_range_mask = _build_x_range_mask(x_values, request.x_range_filter)
     if request.x_range_filter is not None and not x_range_mask.any():
         warnings.append("No rows in selected X range.")
+    effective_visible_x_range = request.visible_x_range if request.use_visible_x_range else None
+    if effective_visible_x_range is not None:
+        visibility_base = x_values[x_range_mask]
+        visible_mask = _build_x_range_mask(visibility_base, effective_visible_x_range)
+        if visibility_base.size == 0 or not visible_mask.any():
+            warnings.append("Current visible range contains no data; falling back to full data range.")
+            x_axis_metadata["visible_range_empty"] = True
+            effective_visible_x_range = None
 
     prepared_curves: list[PreparedCurvePayload] = []
     raw_point_count = 0
     displayed_point_count = 0
+    gap_ranges: set[tuple[float, float]] = set()
 
     for curve in request.curve_configs.values():
         y_column = curve.y_column
@@ -157,17 +173,22 @@ def prepare_plot_data(
             max_points=options.max_display_points,
             nan_policy=options.nan_policy,
             draw_mode=options.draw_mode,
-            visible_x_range=request.visible_x_range,
+            visible_x_range=effective_visible_x_range,
             pixel_width=request.pixel_width,
+            detect_gaps=options.show_time_gaps,
+            gap_factor=options.gap_factor,
+            gap_min_seconds=None if options.x_axis_mode == X_AXIS_MODE_RAW else options.gap_min_seconds,
+            gap_max_regions=options.gap_max_regions,
+            downsample_method=options.downsample_method,
         )
         if prepared is None:
             warnings.append(f"No finite data for curve: {y_column}")
             continue
-        x_ds, y_ds, displayed_count, gap_count, max_gap = prepared
+        x_ds, y_ds, displayed_count, gap_count, max_gap, curve_gap_ranges = prepared
         displayed_point_count += displayed_count
         if gap_count:
-            x_axis_metadata["gap_count"] = int(x_axis_metadata.get("gap_count", 0)) + gap_count
             x_axis_metadata["max_gap"] = max(float(x_axis_metadata.get("max_gap", 0.0)), max_gap)
+            gap_ranges.update(curve_gap_ranges)
         prepared_curves.append(
             PreparedCurvePayload(
                 curve_id=curve.curve_id,
@@ -193,6 +214,9 @@ def prepare_plot_data(
         )
 
     elapsed = time.perf_counter() - started_at
+    sorted_gap_ranges = sorted(gap_ranges)
+    x_axis_metadata["gap_ranges"] = sorted_gap_ranges
+    x_axis_metadata["gap_count"] = len(sorted_gap_ranges)
     return PlotPrepareResult(
         view_id=request.view_id,
         request_id=request.request_id,
@@ -203,8 +227,9 @@ def prepare_plot_data(
         displayed_point_count=displayed_point_count,
         elapsed_seconds=elapsed,
         warnings=warnings,
-        gap_count=int(x_axis_metadata.get("gap_count", 0)),
+        gap_count=len(sorted_gap_ranges),
         max_gap=float(x_axis_metadata.get("max_gap", 0.0)),
+        gap_ranges=sorted_gap_ranges,
     )
 
 
@@ -217,7 +242,12 @@ def _prepare_xy_values(
     draw_mode: str,
     visible_x_range: tuple[float, float] | None,
     pixel_width: int,
-) -> tuple[np.ndarray, np.ndarray, int, int, float] | None:
+    detect_gaps: bool,
+    gap_factor: float,
+    gap_min_seconds: float | None,
+    gap_max_regions: int,
+    downsample_method: str,
+) -> tuple[np.ndarray, np.ndarray, int, int, float, list[tuple[float, float]]] | None:
     x_values = np.asarray(x_values, dtype=float)
     y_values = np.asarray(y_values, dtype=float)
     finite_x = np.isfinite(x_values)
@@ -238,7 +268,15 @@ def _prepare_xy_values(
     if visible_x_indices.size == 0:
         return None
 
-    gaps = detect_time_gaps(x_values)
+    gaps = detect_time_gaps(
+        x_values,
+        config=TimeGapConfig(
+            enabled=detect_gaps,
+            factor=gap_factor,
+            min_gap_seconds=gap_min_seconds,
+            max_regions=gap_max_regions,
+        ),
+    )
     gap_boundary_indices = [index for gap in gaps for index in (gap.left_index, gap.right_index)]
     mandatory = build_display_mandatory_indices(
         x_values,
@@ -247,7 +285,14 @@ def _prepare_xy_values(
         gap_indices=gap_boundary_indices,
     )
 
-    if nan_policy == NAN_POLICY_BREAK and visible_x_indices.size <= max_points:
+    if downsample_method == DOWNSAMPLE_NONE:
+        display_indices = np.union1d(visible_x_indices, mandatory)
+        if nan_policy == NAN_POLICY_CONNECT:
+            display_indices = display_indices[np.isfinite(y_values[display_indices])]
+        display_indices = display_indices[
+            np.isfinite(x_values[display_indices]) & (x_values[display_indices] >= x_min) & (x_values[display_indices] <= x_max)
+        ]
+    elif nan_policy == NAN_POLICY_BREAK and visible_x_indices.size <= max_points:
         display_indices = np.union1d(visible_x_indices, mandatory)
         display_indices = display_indices[
             np.isfinite(x_values[display_indices]) & (x_values[display_indices] >= x_min) & (x_values[display_indices] <= x_max)
@@ -263,12 +308,14 @@ def _prepare_xy_values(
             if not (visible_finite_x & finite_y).any():
                 return None
         config = DownsampleConfig(enabled=True, max_points_without_downsample=max_points)
-        display_indices = adaptive_downsample_indices(
+        display_indices = downsample_indices_for_display(
             x_values,
             y_for_downsample,
             x_min=x_min,
             x_max=x_max,
             pixel_width=pixel_width,
+            max_points=max_points,
+            method=downsample_method,
             config=config,
             mandatory_indices=mandatory,
         )
@@ -294,7 +341,8 @@ def _prepare_xy_values(
 
     gap_count = len(gaps)
     max_gap = max((gap.dx for gap in gaps), default=0.0)
-    return x_display, y_display, displayed_point_count, gap_count, float(max_gap)
+    gap_ranges = [(float(min(gap.left_x, gap.right_x)), float(max(gap.left_x, gap.right_x))) for gap in gaps]
+    return x_display, y_display, displayed_point_count, gap_count, float(max_gap), gap_ranges
 
 
 def _build_x_range_mask(x_values: np.ndarray, x_range_filter: tuple[float, float] | None) -> np.ndarray:
@@ -305,6 +353,14 @@ def _build_x_range_mask(x_values: np.ndarray, x_range_filter: tuple[float, float
     x_max = float(max(left, right))
     values = np.asarray(x_values, dtype=float)
     return np.isfinite(values) & (values >= x_min) & (values <= x_max)
+
+
+def _finite_x_range(x_values: np.ndarray) -> tuple[float, float] | None:
+    values = np.asarray(x_values, dtype=float)
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return None
+    return float(np.nanmin(finite)), float(np.nanmax(finite))
 
 
 def _check_cancelled(is_cancelled) -> None:

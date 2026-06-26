@@ -6,6 +6,7 @@ from uuid import uuid4
 from curve_viewer.core.plot_enums import (
     BACKGROUND_DEFAULT,
     COLOR_SCHEME_DEFAULT,
+    DOWNSAMPLE_MIN_MAX,
     CURVE_NAME_FILE_Y,
     DRAW_MODE_LINE,
     LEGEND_TOP_RIGHT,
@@ -15,6 +16,7 @@ from curve_viewer.core.plot_enums import (
     normalize_background_mode,
     normalize_color_scheme,
     normalize_curve_name_format,
+    normalize_downsample_method,
     normalize_draw_mode,
     normalize_legend_position,
     normalize_nan_policy,
@@ -73,8 +75,13 @@ class PlotDisplayOptions:
     legend_font_size: int = 10
     nan_policy: str = NAN_POLICY_BREAK
     max_display_points: int = 5000
+    downsample_method: str = DOWNSAMPLE_MIN_MAX
     grid_alpha: float = 0.35
     color_scheme: str = COLOR_SCHEME_DEFAULT
+    show_time_gaps: bool = True
+    gap_factor: float = 10.0
+    gap_min_seconds: float = 60.0
+    gap_max_regions: int = 50
 
     def __post_init__(self) -> None:
         self.default_line_width = _clamp_float(self.default_line_width, 1.0, 6.0)
@@ -82,6 +89,9 @@ class PlotDisplayOptions:
         self.grid_alpha = _clamp_float(self.grid_alpha, 0.0, 1.0)
         self.legend_font_size = _clamp_int(self.legend_font_size, 8, 16)
         self.max_display_points = _clamp_int(self.max_display_points, 1000, 200000)
+        self.gap_factor = _clamp_float(self.gap_factor, 2.0, 100.0)
+        self.gap_min_seconds = _clamp_float(self.gap_min_seconds, 0.0, 86400.0)
+        self.gap_max_regions = _clamp_int(self.gap_max_regions, 0, 1000)
         self.draw_mode = normalize_draw_mode(self.draw_mode)
         self.background_mode = normalize_background_mode(self.background_mode)
         self.curve_name_format = normalize_curve_name_format(self.curve_name_format)
@@ -89,6 +99,7 @@ class PlotDisplayOptions:
         self.nan_policy = normalize_nan_policy(self.nan_policy)
         self.color_scheme = normalize_color_scheme(self.color_scheme)
         self.x_axis_mode = normalize_x_axis_mode(self.x_axis_mode)
+        self.downsample_method = normalize_downsample_method(self.downsample_method)
         self.default_show_symbols = self.draw_mode != DRAW_MODE_LINE
 
     def normalized(self) -> "PlotDisplayOptions":
@@ -112,8 +123,13 @@ class PlotDisplayOptions:
             legend_font_size=self.legend_font_size,
             nan_policy=self.nan_policy,
             max_display_points=self.max_display_points,
+            downsample_method=self.downsample_method,
             grid_alpha=self.grid_alpha,
             color_scheme=self.color_scheme,
+            show_time_gaps=self.show_time_gaps,
+            gap_factor=self.gap_factor,
+            gap_min_seconds=self.gap_min_seconds,
+            gap_max_regions=self.gap_max_regions,
         )
 
 

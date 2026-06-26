@@ -100,3 +100,49 @@ def test_plot_widget_draws_left_and_right_axis_curves_and_hides_right_axis() -> 
     assert not widget.plot_item.getAxis("right").isVisible()
     widget.close()
     assert app is not None
+
+
+def test_plot_widget_gap_regions_do_not_replace_x_range_selection() -> None:
+    app = _app()
+
+    from curve_viewer.ui.plot_widget import CurvePlotWidget
+
+    widget = CurvePlotWidget()
+    widget.set_x_range_selection(1.0, 2.0)
+    selection_before = widget.get_x_range_selection()
+
+    widget.set_gap_regions([(3.0, 4.0)], visible=True)
+
+    assert hasattr(widget, "set_gap_regions")
+    assert hasattr(widget, "clear_gap_regions")
+    assert widget.get_x_range_selection() == selection_before
+    assert len(widget._gap_regions) == 1
+
+    widget.clear_gap_regions()
+
+    assert widget.get_x_range_selection() == selection_before
+    assert len(widget._gap_regions) == 0
+    widget.close()
+    assert app is not None
+
+
+def test_plot_widget_gap_regions_are_limited_and_not_rebuilt_for_same_ranges() -> None:
+    app = _app()
+
+    from curve_viewer.ui.plot_widget import CurvePlotWidget
+
+    widget = CurvePlotWidget()
+    widget.apply_display_options(PlotDisplayOptions(gap_max_regions=1), refresh=False)
+    widget.set_gap_regions([(1.0, 2.0), (3.0, 4.0)], visible=True)
+    first_regions = list(widget._gap_regions)
+
+    widget.set_gap_regions([(1.0, 2.0), (3.0, 4.0)], visible=True)
+
+    assert len(widget._gap_regions) == 1
+    assert widget._gap_regions == first_regions
+
+    widget.set_gap_regions([(1.0, 2.0)], visible=False)
+
+    assert len(widget._gap_regions) == 0
+    widget.close()
+    assert app is not None

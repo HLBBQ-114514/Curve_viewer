@@ -6,6 +6,8 @@ from curve_viewer.core.plot_enums import (
     BACKGROUND_DEFAULT,
     COLOR_SCHEME_DEFAULT,
     COLOR_SCHEME_HIGH_CONTRAST,
+    DOWNSAMPLE_LTTB,
+    DOWNSAMPLE_MIN_MAX,
     CURVE_NAME_FILE_Y,
     CURVE_NAME_Y_ONLY,
     DRAW_MODE_LINE,
@@ -53,8 +55,13 @@ def test_plot_display_options_defaults() -> None:
     assert options.legend_font_size == 10
     assert options.nan_policy == NAN_POLICY_BREAK
     assert options.max_display_points == 5000
+    assert options.downsample_method == DOWNSAMPLE_MIN_MAX
     assert options.grid_alpha == 0.35
     assert options.color_scheme == COLOR_SCHEME_DEFAULT
+    assert options.show_time_gaps is True
+    assert options.gap_factor == 10.0
+    assert options.gap_min_seconds == 60.0
+    assert options.gap_max_regions == 50
 
 
 def test_plot_display_options_normalizes_legacy_labels() -> None:
@@ -66,6 +73,7 @@ def test_plot_display_options_normalizes_legacy_labels() -> None:
         nan_policy="\u5ffd\u7565\u7a7a\u503c\u8fde\u63a5",
         color_scheme="\u9ad8\u5bf9\u6bd4",
         x_axis_mode="绝对时间",
+        downsample_method="LTTB 趋势抽稀",
     )
 
     assert options.draw_mode == DRAW_MODE_LINE_POINTS
@@ -75,6 +83,7 @@ def test_plot_display_options_normalizes_legacy_labels() -> None:
     assert options.nan_policy == NAN_POLICY_CONNECT
     assert options.color_scheme == COLOR_SCHEME_HIGH_CONTRAST
     assert options.x_axis_mode == X_AXIS_MODE_ABSOLUTE_DATETIME
+    assert options.downsample_method == DOWNSAMPLE_LTTB
 
 
 def test_plot_display_options_unknown_values_fall_back_to_defaults() -> None:
@@ -86,6 +95,7 @@ def test_plot_display_options_unknown_values_fall_back_to_defaults() -> None:
         nan_policy="bad",
         color_scheme="bad",
         x_axis_mode="bad",
+        downsample_method="bad",
     )
 
     assert options.draw_mode == DRAW_MODE_LINE
@@ -95,6 +105,7 @@ def test_plot_display_options_unknown_values_fall_back_to_defaults() -> None:
     assert options.nan_policy == NAN_POLICY_BREAK
     assert options.color_scheme == COLOR_SCHEME_DEFAULT
     assert options.x_axis_mode == X_AXIS_MODE_RAW
+    assert options.downsample_method == DOWNSAMPLE_MIN_MAX
 
 
 def test_plot_display_options_numeric_values_are_clamped() -> None:
@@ -104,6 +115,9 @@ def test_plot_display_options_numeric_values_are_clamped() -> None:
         grid_alpha=9.0,
         legend_font_size=99,
         max_display_points=999999,
+        gap_factor=999,
+        gap_min_seconds=999999,
+        gap_max_regions=999999,
     )
 
     assert options.default_line_width == 6.0
@@ -111,6 +125,9 @@ def test_plot_display_options_numeric_values_are_clamped() -> None:
     assert options.grid_alpha == 1.0
     assert options.legend_font_size == 16
     assert options.max_display_points == 200000
+    assert options.gap_factor == 100.0
+    assert options.gap_min_seconds == 86400.0
+    assert options.gap_max_regions == 1000
 
     options = PlotDisplayOptions(
         default_line_width=-1,
@@ -118,6 +135,9 @@ def test_plot_display_options_numeric_values_are_clamped() -> None:
         grid_alpha=-1.0,
         legend_font_size=-1,
         max_display_points=-1,
+        gap_factor=-1,
+        gap_min_seconds=-1,
+        gap_max_regions=-1,
     )
 
     assert options.default_line_width == 1.0
@@ -125,6 +145,9 @@ def test_plot_display_options_numeric_values_are_clamped() -> None:
     assert options.grid_alpha == 0.0
     assert options.legend_font_size == 8
     assert options.max_display_points == 1000
+    assert options.gap_factor == 2.0
+    assert options.gap_min_seconds == 0.0
+    assert options.gap_max_regions == 0
 
 
 def test_plot_display_options_enum_values_are_ascii_keys() -> None:

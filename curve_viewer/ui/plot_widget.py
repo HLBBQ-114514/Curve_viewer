@@ -13,13 +13,14 @@ from PyQt5.QtWidgets import QVBoxLayout, QWidget
 
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions, PlotViewConfig
 from curve_viewer.core.data_source import CurveDataSource
-from curve_viewer.core.display_downsample import DownsampleConfig, adaptive_downsample_indices, build_display_mandatory_indices
+from curve_viewer.core.display_downsample import DownsampleConfig, build_display_mandatory_indices, downsample_indices_for_display
 from curve_viewer.core.plot_enums import (
     BACKGROUND_BLACK,
     BACKGROUND_DEFAULT,
     BACKGROUND_WHITE,
     COLOR_SCHEME_HIGH_CONTRAST,
     COLOR_SCHEME_SOFT,
+    DOWNSAMPLE_NONE,
     DRAW_MODE_LINE,
     DRAW_MODE_LINE_POINTS,
     DRAW_MODE_POINTS,
@@ -34,7 +35,7 @@ from curve_viewer.core.plot_enums import (
     Y_AXIS_RIGHT,
     normalize_y_axis,
 )
-from curve_viewer.core.time_gap_detection import build_gap_broken_line_arrays, detect_time_gaps
+from curve_viewer.core.time_gap_detection import TimeGapConfig, build_gap_broken_line_arrays, detect_time_gaps
 from curve_viewer.core.time_convert import convert_x_series_for_plot
 
 
@@ -136,10 +137,12 @@ class CurvePlotWidget(QWidget):
         self.last_x_axis_metadata: dict[str, Any] = {}
         self._default_background_mode = BACKGROUND_DEFAULT
         self._x_range_region: pg.LinearRegionItem | None = None
+        self._gap_regions: list[pg.LinearRegionItem] = []
+        self._gap_region_ranges: tuple[tuple[float, float], ...] = ()
         self._suppress_view_range_signal = False
         self._range_change_timer = QTimer(self)
         self._range_change_timer.setSingleShot(True)
-        self._range_change_timer.setInterval(250)
+        self._range_change_timer.setInterval(400)
         self._range_change_timer.timeout.connect(self._emit_stable_x_view_range)
 
         self.x_axis = _CurveXAxis(orientation="bottom")
@@ -172,6 +175,7 @@ class CurvePlotWidget(QWidget):
         self._last_curve_payloads.clear()
         self._clear_legend()
         self.clear_x_range_selection()
+        self.clear_gap_regions()
 
     def restore_all(self) -> None:
         self.reset_view()
@@ -217,6 +221,10 @@ class CurvePlotWidget(QWidget):
         display_options: PlotDisplayOptions | None = None,
         preserve_view: bool = False,
     ) -> int:
+        render_reason = str((result.x_axis_metadata or {}).get("render_reason") or "")
+        if render_reason == "view_range_changed" and self._update_existing_curve_data(result, preserve_view=preserve_view):
+            return int(result.curve_count)
+
         if display_options is not None:
             self.apply_display_options(display_options, refresh=False)
 
@@ -251,6 +259,10 @@ class CurvePlotWidget(QWidget):
 
         self.last_x_axis_metadata = dict(result.x_axis_metadata or {})
         self._apply_x_axis_metadata(self.last_x_axis_metadata)
+        self.set_gap_regions(
+            self.last_x_axis_metadata.get("gap_ranges") or [],
+            visible=self.display_options.show_time_gaps,
+        )
         self._rebuild_legend()
         self._update_right_axis_visibility()
         if preserve_view and view_range:
@@ -258,6 +270,31 @@ class CurvePlotWidget(QWidget):
         else:
             self.reset_view()
         return int(result.curve_count)
+
+    def _update_existing_curve_data(self, result, preserve_view: bool = True) -> bool:
+        payloads = list(getattr(result, "curves", []) or [])
+        if not payloads:
+            return False
+        if any(payload.curve_id not in self.curve_items for payload in payloads):
+            return False
+        view_range = self.capture_view_range() if preserve_view else None
+        for payload in payloads:
+            curve = self.curve_configs.get(payload.curve_id)
+            item = self.curve_items.get(payload.curve_id)
+            if curve is None or item is None:
+                return False
+            self._apply_item_style(item, curve, payload.x_values, payload.y_values)
+            item.setVisible(curve.visible)
+            self.curve_data[curve.curve_id] = (payload.x_values, payload.y_values)
+        self.last_x_axis_metadata = dict(result.x_axis_metadata or {})
+        self.set_gap_regions(
+            self.last_x_axis_metadata.get("gap_ranges") or [],
+            visible=self.display_options.show_time_gaps,
+        )
+        self._update_right_axis_visibility()
+        if preserve_view and view_range:
+            self.restore_view_range(view_range)
+        return True
 
     def refresh_curves(self, display_options: PlotDisplayOptions | None = None, preserve_view: bool = True) -> int:
         if display_options is not None:
@@ -274,6 +311,10 @@ class CurvePlotWidget(QWidget):
         self.set_plot_title(self.display_options.plot_title, self.display_options.show_title)
         self.set_axis_titles(self.display_options.x_axis_title, self.display_options.y_axis_title)
         self._apply_x_axis_metadata()
+        self.set_gap_regions(
+            self.last_x_axis_metadata.get("gap_ranges") or [],
+            visible=self.display_options.show_time_gaps,
+        )
         self.set_grid_style(self.display_options.grid_alpha)
         self.set_legend_visible(self.display_options.show_legend)
         self._apply_legend_options()
@@ -429,6 +470,47 @@ class CurvePlotWidget(QWidget):
         self._x_range_region = None
         self.x_range_selection_changed.emit(None)
 
+    def set_gap_regions(self, gap_ranges, visible: bool = True) -> None:
+        max_regions = max(0, int(getattr(self.display_options, "gap_max_regions", 50)))
+        normalized_ranges: list[tuple[float, float]] = []
+        if visible:
+            for left, right in list(gap_ranges or [])[:max_regions]:
+                try:
+                    x_min = float(min(left, right))
+                    x_max = float(max(left, right))
+                except Exception:
+                    continue
+                if not np.isfinite(x_min) or not np.isfinite(x_max) or x_max <= x_min:
+                    continue
+                normalized_ranges.append((x_min, x_max))
+        new_ranges = tuple(normalized_ranges)
+        if new_ranges == self._gap_region_ranges:
+            return
+
+        self.clear_gap_regions()
+        self._gap_region_ranges = new_ranges
+        if not visible:
+            return
+        for x_min, x_max in new_ranges:
+            region = pg.LinearRegionItem(
+                values=(x_min, x_max),
+                orientation=pg.LinearRegionItem.Vertical,
+                movable=False,
+                brush=pg.mkBrush(255, 170, 0, 45),
+            )
+            region.setZValue(-20)
+            self.plot_item.addItem(region)
+            self._gap_regions.append(region)
+
+    def clear_gap_regions(self) -> None:
+        for region in list(self._gap_regions):
+            try:
+                self.plot_item.removeItem(region)
+            except Exception:
+                pass
+        self._gap_regions.clear()
+        self._gap_region_ranges = ()
+
     def get_x_range_selection(self) -> tuple[float, float] | None:
         if self._x_range_region is None:
             return None
@@ -457,18 +539,10 @@ class CurvePlotWidget(QWidget):
         self.x_range_selection_changed.emit(self.get_x_range_selection())
 
     def _on_view_range_changed(self, *args) -> None:
-        if self._suppress_view_range_signal:
-            return
-        self._range_change_timer.start()
+        return
 
     def _emit_stable_x_view_range(self) -> None:
-        if self._suppress_view_range_signal:
-            return
-        try:
-            view_range = self.capture_view_range()
-            self.x_view_range_changed.emit((float(view_range[0][0]), float(view_range[0][1])))
-        except Exception:
-            pass
+        return
 
     def _default_x_range_selection(self) -> tuple[float, float]:
         x_values: list[np.ndarray] = []
@@ -581,7 +655,16 @@ class CurvePlotWidget(QWidget):
         if visible_x_indices.size == 0:
             return None
 
-        gaps = detect_time_gaps(x_values)
+        min_gap_seconds = None if self.display_options.x_axis_mode == X_AXIS_MODE_RAW else self.display_options.gap_min_seconds
+        gaps = detect_time_gaps(
+            x_values,
+            config=TimeGapConfig(
+                enabled=self.display_options.show_time_gaps,
+                factor=self.display_options.gap_factor,
+                min_gap_seconds=min_gap_seconds,
+                max_regions=self.display_options.gap_max_regions,
+            ),
+        )
         gap_boundary_indices = [index for gap in gaps for index in (gap.left_index, gap.right_index)]
         mandatory = build_display_mandatory_indices(
             x_values,
@@ -591,15 +674,21 @@ class CurvePlotWidget(QWidget):
         )
         pixel_width = max(1, int(self.plot_item.vb.width()))
 
-        if self.display_options.nan_policy == NAN_POLICY_CONNECT:
+        if self.display_options.downsample_method == DOWNSAMPLE_NONE:
+            display_indices = np.union1d(visible_x_indices, mandatory)
+            if self.display_options.nan_policy == NAN_POLICY_CONNECT:
+                display_indices = display_indices[np.isfinite(y_values[display_indices])]
+        elif self.display_options.nan_policy == NAN_POLICY_CONNECT:
             if not (visible_finite_x & np.isfinite(y_values)).any():
                 return None
-            display_indices = adaptive_downsample_indices(
+            display_indices = downsample_indices_for_display(
                 x_values,
                 y_values,
                 x_min=left,
                 x_max=right,
                 pixel_width=pixel_width,
+                max_points=max_points,
+                method=self.display_options.downsample_method,
                 config=DownsampleConfig(max_points_without_downsample=max_points),
                 mandatory_indices=mandatory,
             )
@@ -609,12 +698,14 @@ class CurvePlotWidget(QWidget):
         else:
             if not (visible_finite_x & np.isfinite(y_values)).any():
                 return None
-            display_indices = adaptive_downsample_indices(
+            display_indices = downsample_indices_for_display(
                 x_values,
                 y_values,
                 x_min=left,
                 x_max=right,
                 pixel_width=pixel_width,
+                max_points=max_points,
+                method=self.display_options.downsample_method,
                 config=DownsampleConfig(max_points_without_downsample=max_points),
                 mandatory_indices=mandatory,
             )

@@ -5,6 +5,8 @@ import configparser
 from curve_viewer.core.plot_enums import (
     BACKGROUND_BLACK,
     BACKGROUND_DEFAULT,
+    DOWNSAMPLE_LTTB,
+    DOWNSAMPLE_MIN_MAX,
     DRAW_MODE_LINE,
     DRAW_MODE_LINE_POINTS,
     X_AXIS_MODE_RAW,
@@ -41,6 +43,11 @@ def test_save_and_load_ini_roundtrip(tmp_path) -> None:
     settings.plot_display.x_axis_mode = X_AXIS_MODE_RELATIVE_HOURS
     settings.plot_display.default_line_width = 3.5
     settings.plot_display.max_display_points = 12000
+    settings.plot_display.downsample_method = DOWNSAMPLE_LTTB
+    settings.plot_display.show_time_gaps = False
+    settings.plot_display.gap_factor = 20.0
+    settings.plot_display.gap_min_seconds = 300.0
+    settings.plot_display.gap_max_regions = 12
     settings.recent_import_dir = str(tmp_path / "import")
     settings.recent_export_dir = str(tmp_path / "export")
     settings.recent_folder_dir = str(tmp_path / "folder")
@@ -65,6 +72,11 @@ def test_save_and_load_ini_roundtrip(tmp_path) -> None:
     assert loaded.plot_display.x_axis_mode == X_AXIS_MODE_RELATIVE_HOURS
     assert loaded.plot_display.default_line_width == 3.5
     assert loaded.plot_display.max_display_points == 12000
+    assert loaded.plot_display.downsample_method == DOWNSAMPLE_LTTB
+    assert loaded.plot_display.show_time_gaps is False
+    assert loaded.plot_display.gap_factor == 20.0
+    assert loaded.plot_display.gap_min_seconds == 300.0
+    assert loaded.plot_display.gap_max_regions == 12
     assert loaded.recent_import_dir.endswith("import")
     assert loaded.recent_export_dir.endswith("export")
     assert loaded.recent_folder_dir.endswith("folder")
@@ -81,13 +93,15 @@ def test_plot_display_options_save_uses_english_keys() -> None:
     settings.plot_display.draw_mode = "线 + 点"
     settings.plot_display.background_mode = "黑色"
     settings.plot_display.x_axis_mode = "相对时间（小时）"
+    settings.plot_display.downsample_method = "LTTB 趋势抽稀"
 
     values = plot_display_options_to_dict(settings.plot_display)
 
     assert values["draw_mode"] == DRAW_MODE_LINE_POINTS
     assert values["background_mode"] == BACKGROUND_BLACK
     assert values["x_axis_mode"] == X_AXIS_MODE_RELATIVE_HOURS
-    for key in ("draw_mode", "background_mode", "x_axis_mode"):
+    assert values["downsample_method"] == DOWNSAMPLE_LTTB
+    for key in ("draw_mode", "background_mode", "x_axis_mode", "downsample_method"):
         values[key].encode("ascii")
 
 
@@ -100,6 +114,10 @@ def test_missing_fields_fall_back_to_defaults(tmp_path) -> None:
     assert loaded.settings_schema_version == SETTINGS_SCHEMA_VERSION
     assert loaded.plot_display.draw_mode == DRAW_MODE_LINE_POINTS
     assert loaded.plot_display.background_mode == BACKGROUND_DEFAULT
+    assert loaded.plot_display.downsample_method == DOWNSAMPLE_MIN_MAX
+    assert loaded.plot_display.gap_factor == 10.0
+    assert loaded.plot_display.gap_min_seconds == 60.0
+    assert loaded.plot_display.gap_max_regions == 50
     assert loaded.window_width == 1400
     assert loaded.csv_encoding_order == ("utf-8-sig", "utf-8", "gb18030", "gbk")
     assert loaded.recent_folder_dir == ""
@@ -158,6 +176,10 @@ def test_invalid_and_legacy_values_are_normalized(tmp_path) -> None:
         "default_symbol_size": "99",
         "grid_alpha": "bad",
         "max_display_points": "999999",
+        "downsample_method": "LTTB 趋势抽稀",
+        "gap_factor": "999",
+        "gap_min_seconds": "999999",
+        "gap_max_regions": "999999",
     }
     config["window"] = {
         "width": "bad",
@@ -176,6 +198,10 @@ def test_invalid_and_legacy_values_are_normalized(tmp_path) -> None:
     assert loaded.plot_display.default_symbol_size == 12
     assert loaded.plot_display.grid_alpha == 0.35
     assert loaded.plot_display.max_display_points == 200000
+    assert loaded.plot_display.downsample_method == DOWNSAMPLE_LTTB
+    assert loaded.plot_display.gap_factor == 100.0
+    assert loaded.plot_display.gap_min_seconds == 86400.0
+    assert loaded.plot_display.gap_max_regions == 1000
     assert loaded.window_width == 1400
     assert loaded.window_height == 480
     assert loaded.window_maximized is True
@@ -191,6 +217,9 @@ def test_bool_int_float_and_csv_encoding_parse(tmp_path) -> None:
                 "antialias = yes",
                 "default_line_width = 4.5",
                 "legend_font_size = 14",
+                "gap_factor = 8.5",
+                "gap_min_seconds = 120",
+                "gap_max_regions = 25",
                 "",
                 "[import]",
                 "csv_encoding_order = utf-8, gb18030, gbk",
@@ -210,6 +239,9 @@ def test_bool_int_float_and_csv_encoding_parse(tmp_path) -> None:
     assert loaded.plot_display.antialias is True
     assert loaded.plot_display.default_line_width == 4.5
     assert loaded.plot_display.legend_font_size == 14
+    assert loaded.plot_display.gap_factor == 8.5
+    assert loaded.plot_display.gap_min_seconds == 120.0
+    assert loaded.plot_display.gap_max_regions == 25
     assert loaded.csv_encoding_order == ("utf-8", "gb18030", "gbk")
     assert loaded.recent_folder_dir == str(tmp_path)
     assert loaded.folder_include_subdirs is True

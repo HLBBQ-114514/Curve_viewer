@@ -54,12 +54,17 @@ grid_alpha = 0.35
 draw_mode = line
 nan_policy = break
 max_display_points = 5000
+downsample_method = min_max
 curve_name_format = file_y
 legend_position = top_right
 legend_font_size = 10
 color_scheme = default
 x_axis_mode = raw
 datetime_display_format = %Y-%m-%d %H:%M:%S
+show_time_gaps = true
+gap_factor = 10.0
+gap_min_seconds = 60.0
+gap_max_regions = 50
 
 [window]
 width = 1400
@@ -109,12 +114,17 @@ level = INFO
 | `draw_mode` | `line` | enum key | See valid keys below. |
 | `nan_policy` | `break` | enum key | See valid keys below. |
 | `max_display_points` | `5000` | integer | Clamped to `1000` to `200000`. |
+| `downsample_method` | `min_max` | enum key | Display downsampling method. See valid keys below. |
 | `curve_name_format` | `file_y` | enum key | See valid keys below. |
 | `legend_position` | `top_right` | enum key | See valid keys below. |
 | `legend_font_size` | `10` | integer | Clamped to `8` to `16`. |
 | `color_scheme` | `default` | enum key | See valid keys below. |
 | `x_axis_mode` | `raw` | enum key | See valid keys below. |
 | `datetime_display_format` | `%Y-%m-%d %H:%M:%S` | string | Python datetime format string. |
+| `show_time_gaps` | `true` | boolean | Whether original X gap overlay regions are shown. |
+| `gap_factor` | `10.0` | float | Gap must exceed normal interval by this factor. Clamped to `2.0` to `100.0`. |
+| `gap_min_seconds` | `60.0` | float | Minimum gap duration for time axis modes. Clamped to `0.0` to `86400.0`. |
+| `gap_max_regions` | `50` | integer | Maximum overlay regions to draw. Clamped to `0` to `1000`. |
 
 ### `[window]`
 
@@ -193,6 +203,15 @@ bottom_left
 ```text
 break
 connect
+```
+
+### `downsample_method`
+
+```text
+none
+stride
+min_max
+lttb
 ```
 
 ### `color_scheme`

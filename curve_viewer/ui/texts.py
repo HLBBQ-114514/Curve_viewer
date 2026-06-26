@@ -11,6 +11,10 @@ from curve_viewer.core.plot_enums import (
     COLOR_SCHEME_DEFAULT,
     COLOR_SCHEME_HIGH_CONTRAST,
     COLOR_SCHEME_SOFT,
+    DOWNSAMPLE_LTTB,
+    DOWNSAMPLE_MIN_MAX,
+    DOWNSAMPLE_NONE,
+    DOWNSAMPLE_STRIDE,
     CURVE_NAME_FILE_X_Y,
     CURVE_NAME_FILE_Y,
     CURVE_NAME_Y_ONLY,
@@ -71,6 +75,13 @@ COLOR_SCHEME_LABELS = {
     COLOR_SCHEME_SOFT: "\u67d4\u548c",
 }
 
+DOWNSAMPLE_METHOD_LABELS = {
+    DOWNSAMPLE_NONE: "无抽稀",
+    DOWNSAMPLE_STRIDE: "等间隔抽稀",
+    DOWNSAMPLE_MIN_MAX: "Min-Max 包络抽稀",
+    DOWNSAMPLE_LTTB: "LTTB 趋势抽稀",
+}
+
 VIEW_MODE_LABELS = {
     VIEW_MODE_SINGLE_FILE: "\u5355\u6587\u4ef6\u67e5\u770b",
     VIEW_MODE_COMPARE_PLACEHOLDER: "\u5408\u5e76\u5bf9\u6bd4\u56fe\uff08\u5360\u4f4d\uff09",
@@ -97,6 +108,7 @@ ZH_CN_LABELS = {
     **{f"legend_position.{key}": value for key, value in LEGEND_POSITION_LABELS.items()},
     **{f"nan_policy.{key}": value for key, value in NAN_POLICY_LABELS.items()},
     **{f"color_scheme.{key}": value for key, value in COLOR_SCHEME_LABELS.items()},
+    **{f"downsample_method.{key}": value for key, value in DOWNSAMPLE_METHOD_LABELS.items()},
     **{f"view_mode.{key}": value for key, value in VIEW_MODE_LABELS.items()},
     **{f"x_axis_mode.{key}": value for key, value in X_AXIS_MODE_LABELS.items()},
     **{f"y_axis.{key}": value for key, value in Y_AXIS_LABELS.items()},
@@ -166,6 +178,7 @@ UI_TEXTS = {
     "settings.draw_mode": "\u7ed8\u5236\u65b9\u5f0f",
     "settings.nan_policy": "\u7a7a\u503c\u5904\u7406",
     "settings.max_points": "\u6700\u5927\u663e\u793a\u70b9\u6570",
+    "settings.downsample_method": "抽稀算法",
     "settings.name_format": "\u66f2\u7ebf\u540d\u79f0\u663e\u793a\u683c\u5f0f",
     "settings.antialias": "\u6297\u952f\u9f7f",
     "settings.antialias_checkbox": "\u542f\u7528\u6297\u952f\u9f7f",
@@ -226,6 +239,10 @@ def nan_policy_label(key: str) -> str:
 
 def color_scheme_label(key: str) -> str:
     return COLOR_SCHEME_LABELS.get(key, key)
+
+
+def downsample_method_label(key: str) -> str:
+    return DOWNSAMPLE_METHOD_LABELS.get(key, key)
 
 
 def view_mode_label(key: str) -> str:

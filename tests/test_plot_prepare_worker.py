@@ -144,3 +144,43 @@ def test_prepare_plot_data_filters_absolute_datetime_epoch_seconds_range() -> No
     assert result.raw_point_count == 3
     assert result.curves[0].x_values[0] == start
     assert result.curves[0].x_values[-1] == end
+
+
+def test_prepare_plot_data_breaks_original_x_gaps_without_mutating_dataframe() -> None:
+    dataframe = pd.DataFrame({"x": [0.0, 1.0, 2.0, 50.0, 51.0], "y": [1.0, 2.0, 3.0, 4.0, 5.0]})
+    original = dataframe.copy(deep=True)
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RAW, max_display_points=1000)
+    curve = PlotCurveConfig(source_id="source-1", x_column="x", y_column="y", display_name="y")
+    request = PlotPrepareRequest(
+        source_id="source-1",
+        file_name="sample.csv",
+        dataframe=dataframe,
+        x_column="x",
+        y_columns=["y"],
+        curve_configs={curve.curve_id: curve},
+        display_options=options,
+        view_id="view-1",
+        request_id="request-1",
+    )
+
+    result = prepare_plot_data(request)
+
+    assert result.gap_count == 1
+    assert result.curves[0].gap_count == 1
+    assert result.curves[0].displayed_point_count == 5
+    assert result.curves[0].x_values.size > result.curves[0].displayed_point_count
+    assert any(pd.isna(result.curves[0].x_values))
+    pd.testing.assert_frame_equal(dataframe, original)
+
+
+def test_prepare_plot_data_local_visible_range_shows_full_points_under_threshold() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RAW, max_display_points=100)
+    request = _request(options, point_count=1000)
+    request.visible_x_range = (20.0, 30.0)
+    request.pixel_width = 100
+
+    result = prepare_plot_data(request)
+
+    assert result.raw_point_count == 1000
+    assert result.curves[0].displayed_point_count == 11
+    assert result.curves[0].x_values.tolist() == [float(i) for i in range(20, 31)]

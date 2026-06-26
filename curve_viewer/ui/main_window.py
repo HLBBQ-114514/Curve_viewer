@@ -454,10 +454,12 @@ class MainWindow(QMainWindow):
             item.setSelected(str(item.data(Qt.UserRole)) in selected_y)
 
     def _connect_plot_page_signals(self, page: PlotTabPage) -> None:
-        if getattr(page, "_x_range_signal_connected", False):
-            return
-        page.plot_widget.x_range_selection_changed.connect(self._on_x_range_selection_changed)
-        page._x_range_signal_connected = True
+        if not getattr(page, "_x_range_signal_connected", False):
+            page.plot_widget.x_range_selection_changed.connect(self._on_x_range_selection_changed)
+            page._x_range_signal_connected = True
+        if not getattr(page, "_x_view_range_signal_connected", False):
+            page.plot_widget.x_view_range_changed.connect(self._on_x_view_range_changed)
+            page._x_view_range_signal_connected = True
 
     def _on_x_range_selection_changed(self, selection) -> None:
         page = self._page_for_plot_widget(self.sender())
@@ -484,6 +486,20 @@ class MainWindow(QMainWindow):
             if isinstance(page, PlotTabPage) and page.plot_widget is plot_widget:
                 return page
         return None
+
+    def _on_x_view_range_changed(self, view_range) -> None:
+        page = self._page_for_plot_widget(self.sender())
+        if page is None or page is not self.current_plot_page():
+            return
+        if self._plot_prepare_thread is not None:
+            return
+        if page.current_view_config is None or not page.current_view_config.curves:
+            return
+        data_source = self.session.get_data_source(page.current_source_id)
+        if data_source is None:
+            return
+        page.capture_view_range()
+        self.start_plot_prepare(data_source, page.current_view_config, preserve_view=True, page=page)
 
     def _set_x_range_action_checked(self, checked: bool) -> None:
         blocker = QSignalBlocker(self.x_range_select_action)
@@ -1176,6 +1192,9 @@ class MainWindow(QMainWindow):
             f"原始 {result.raw_point_count} 点，显示 {result.displayed_point_count} 点，"
             f"用时 {result.elapsed_seconds:.2f} s"
         )
+        gap_count = int(getattr(result, "gap_count", 0) or 0)
+        if gap_count:
+            summary += f"，原始 X 缺口 {gap_count} 处"
         self.statusBar().showMessage(warning or summary)
         self._set_plot_prepare_actions_enabled(True)
 
@@ -1535,6 +1554,19 @@ class MainWindow(QMainWindow):
         data_source: CurveDataSource,
         request_id: str | None = None,
     ) -> PlotPrepareRequest:
+        page = self.plot_browser.get_plot_page(state.view_id)
+        visible_x_range = None
+        pixel_width = 300
+        if page is not None:
+            try:
+                view_range = page.plot_widget.capture_view_range()
+                visible_x_range = (float(view_range[0][0]), float(view_range[0][1]))
+            except Exception:
+                visible_x_range = None
+            try:
+                pixel_width = max(1, int(page.plot_widget.plot_item.vb.width()))
+            except Exception:
+                pixel_width = max(1, int(page.plot_widget.width()))
         return PlotPrepareRequest(
             source_id=data_source.source_id,
             file_name=data_source.file_name,
@@ -1546,6 +1578,8 @@ class MainWindow(QMainWindow):
             view_id=state.view_id,
             request_id=request_id or state.latest_request_id,
             x_range_filter=state.x_range_filter,
+            visible_x_range=visible_x_range,
+            pixel_width=pixel_width,
         )
 
     def _visible_y_columns_for_page(self, page: PlotTabPage) -> list[str]:

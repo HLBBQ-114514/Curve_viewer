@@ -7,13 +7,13 @@ import numpy as np
 import pandas as pd
 import pyqtgraph as pg
 import pyqtgraph.exporters
-from PyQt5.QtCore import pyqtSignal
+from PyQt5.QtCore import QTimer, pyqtSignal
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import QVBoxLayout, QWidget
 
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions, PlotViewConfig
 from curve_viewer.core.data_source import CurveDataSource
-from curve_viewer.core.downsample import downsample_min_max
+from curve_viewer.core.display_downsample import DownsampleConfig, adaptive_downsample_indices, build_display_mandatory_indices
 from curve_viewer.core.plot_enums import (
     BACKGROUND_BLACK,
     BACKGROUND_DEFAULT,
@@ -34,6 +34,7 @@ from curve_viewer.core.plot_enums import (
     Y_AXIS_RIGHT,
     normalize_y_axis,
 )
+from curve_viewer.core.time_gap_detection import build_gap_broken_line_arrays, detect_time_gaps
 from curve_viewer.core.time_convert import convert_x_series_for_plot
 
 
@@ -122,6 +123,7 @@ class _CurveXAxis(pg.AxisItem):
 
 class CurvePlotWidget(QWidget):
     x_range_selection_changed = pyqtSignal(object)
+    x_view_range_changed = pyqtSignal(object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -134,6 +136,11 @@ class CurvePlotWidget(QWidget):
         self.last_x_axis_metadata: dict[str, Any] = {}
         self._default_background_mode = BACKGROUND_DEFAULT
         self._x_range_region: pg.LinearRegionItem | None = None
+        self._suppress_view_range_signal = False
+        self._range_change_timer = QTimer(self)
+        self._range_change_timer.setSingleShot(True)
+        self._range_change_timer.setInterval(250)
+        self._range_change_timer.timeout.connect(self._emit_stable_x_view_range)
 
         self.x_axis = _CurveXAxis(orientation="bottom")
         self.plot_widget = pg.PlotWidget(axisItems={"bottom": self.x_axis})
@@ -145,6 +152,7 @@ class CurvePlotWidget(QWidget):
         self.plot_item.getAxis("right").linkToView(self.right_viewbox)
         self.right_viewbox.setXLink(self.plot_item.vb)
         self.plot_item.vb.sigResized.connect(self._sync_right_viewbox_geometry)
+        self.plot_item.vb.sigRangeChanged.connect(self._on_view_range_changed)
         self._sync_right_viewbox_geometry()
         self._update_right_axis_visibility()
 
@@ -169,10 +177,14 @@ class CurvePlotWidget(QWidget):
         self.reset_view()
 
     def reset_view(self) -> None:
-        self.plot_item.enableAutoRange(axis=pg.ViewBox.XYAxes, enable=True)
-        self.right_viewbox.enableAutoRange(axis=pg.ViewBox.YAxis, enable=True)
-        self.plot_item.autoRange()
-        self.right_viewbox.autoRange()
+        self._suppress_view_range_signal = True
+        try:
+            self.plot_item.enableAutoRange(axis=pg.ViewBox.XYAxes, enable=True)
+            self.right_viewbox.enableAutoRange(axis=pg.ViewBox.YAxis, enable=True)
+            self.plot_item.autoRange()
+            self.right_viewbox.autoRange()
+        finally:
+            self._suppress_view_range_signal = False
 
     def plot_curves(
         self,
@@ -276,10 +288,13 @@ class CurvePlotWidget(QWidget):
         if not view_range:
             return
         try:
+            self._suppress_view_range_signal = True
             self.plot_item.setXRange(view_range[0][0], view_range[0][1], padding=0)
             self.plot_item.setYRange(view_range[1][0], view_range[1][1], padding=0)
         except Exception:
             self.reset_view()
+        finally:
+            self._suppress_view_range_signal = False
 
     def set_background_mode(self, mode: str) -> None:
         if mode == BACKGROUND_WHITE:
@@ -441,6 +456,20 @@ class CurvePlotWidget(QWidget):
     def _on_x_range_region_changed(self) -> None:
         self.x_range_selection_changed.emit(self.get_x_range_selection())
 
+    def _on_view_range_changed(self, *args) -> None:
+        if self._suppress_view_range_signal:
+            return
+        self._range_change_timer.start()
+
+    def _emit_stable_x_view_range(self) -> None:
+        if self._suppress_view_range_signal:
+            return
+        try:
+            view_range = self.capture_view_range()
+            self.x_view_range_changed.emit((float(view_range[0][0]), float(view_range[0][1])))
+        except Exception:
+            pass
+
     def _default_x_range_selection(self) -> tuple[float, float]:
         x_values: list[np.ndarray] = []
         for x_data, _ in self.curve_data.values():
@@ -534,26 +563,75 @@ class CurvePlotWidget(QWidget):
             }
         y_values = np.asarray(payload["y_values"], dtype=float)
         finite_x = np.isfinite(x_values)
+        if not finite_x.any():
+            return None
+
+        try:
+            view_range = self.capture_view_range()
+            x_min, x_max = float(view_range[0][0]), float(view_range[0][1])
+            if not np.isfinite(x_min) or not np.isfinite(x_max) or x_max <= x_min:
+                raise ValueError
+        except Exception:
+            finite_values = x_values[finite_x]
+            x_min, x_max = float(np.nanmin(finite_values)), float(np.nanmax(finite_values))
+
+        left, right = min(x_min, x_max), max(x_min, x_max)
+        visible_finite_x = finite_x & (x_values >= left) & (x_values <= right)
+        visible_x_indices = np.flatnonzero(visible_finite_x)
+        if visible_x_indices.size == 0:
+            return None
+
+        gaps = detect_time_gaps(x_values)
+        gap_boundary_indices = [index for gap in gaps for index in (gap.left_index, gap.right_index)]
+        mandatory = build_display_mandatory_indices(
+            x_values,
+            x_min=left,
+            x_max=right,
+            gap_indices=gap_boundary_indices,
+        )
+        pixel_width = max(1, int(self.plot_item.vb.width()))
 
         if self.display_options.nan_policy == NAN_POLICY_CONNECT:
-            finite = finite_x & np.isfinite(y_values)
-            x_values = x_values[finite]
-            y_values = y_values[finite]
-            if len(x_values) == 0:
+            if not (visible_finite_x & np.isfinite(y_values)).any():
                 return None
-            x_ds, y_ds = downsample_min_max(x_values, y_values, max_points=max_points)
-            return x_ds, y_ds, axis_metadata
+            display_indices = adaptive_downsample_indices(
+                x_values,
+                y_values,
+                x_min=left,
+                x_max=right,
+                pixel_width=pixel_width,
+                config=DownsampleConfig(max_points_without_downsample=max_points),
+                mandatory_indices=mandatory,
+            )
+            display_indices = display_indices[np.isfinite(y_values[display_indices])]
+        elif visible_x_indices.size <= max_points:
+            display_indices = np.union1d(visible_x_indices, mandatory)
+        else:
+            if not (visible_finite_x & np.isfinite(y_values)).any():
+                return None
+            display_indices = adaptive_downsample_indices(
+                x_values,
+                y_values,
+                x_min=left,
+                x_max=right,
+                pixel_width=pixel_width,
+                config=DownsampleConfig(max_points_without_downsample=max_points),
+                mandatory_indices=mandatory,
+            )
 
-        x_values = x_values[finite_x]
-        y_values = y_values[finite_x]
-        if len(x_values) == 0:
+        display_indices = display_indices[
+            np.isfinite(x_values[display_indices])
+            & (x_values[display_indices] >= left)
+            & (x_values[display_indices] <= right)
+        ]
+        if display_indices.size == 0:
             return None
-        if self.display_options.nan_policy == NAN_POLICY_BREAK and len(x_values) <= max_points:
-            return x_values.copy(), y_values.copy(), axis_metadata
-        finite_y = np.isfinite(y_values)
-        if not finite_y.any():
-            return None
-        x_ds, y_ds = downsample_min_max(x_values[finite_y], y_values[finite_y], max_points=max_points)
+
+        if self.display_options.draw_mode != DRAW_MODE_POINTS and gaps:
+            x_ds, y_ds = build_gap_broken_line_arrays(x_values, y_values, display_indices, gaps)
+        else:
+            x_ds = x_values[display_indices].copy()
+            y_ds = y_values[display_indices].copy()
         return x_ds, y_ds, axis_metadata
 
     def _remove_curve_items(self) -> None:

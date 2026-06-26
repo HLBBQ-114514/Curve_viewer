@@ -125,3 +125,12 @@ raw_data -> edit_data_model -> clean_data -> analysis_extract_data -> ModelRunRe
 ```
 
 core 层不依赖 PyQt5 / pyqtgraph；UI 层通过 core 数据模型读取数据和曲线配置。
+## 当前图页数据导出
+
+- 支持导出当前激活图页的数据到 CSV 或 Excel `.xlsx`。
+- 如果当前图页存在 X 区间筛选，导出该区间内的数据；如果没有区间筛选，用户确认后可导出当前图页全部曲线数据。
+- 导出数据基于原始 DataFrame 按当前图页配置重新筛选，不使用抽稀后的显示点。
+- 默认导出当前可见曲线涉及的列，重复 Y 列只导出一次。
+- 导出列包含原始 X 列、图上使用的 `_plot_x` 列和当前可见 Y 列。
+- CSV 导出使用 `utf-8-sig`，便于 Windows Excel 正确识别中文列名。
+- Excel 导出使用 `.xlsx`，超过单 sheet 行数限制时提示改用 CSV。

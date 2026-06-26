@@ -100,6 +100,9 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert hasattr(main_window, "start_plot_prepare")
     assert hasattr(main_window, "_set_plot_prepare_actions_enabled")
     assert hasattr(main_window, "_cancel_plot_prepare")
+    assert hasattr(main_window, "export_current_plot_data")
+    assert hasattr(main_window, "start_export_data")
+    assert hasattr(main_window, "_set_export_actions_enabled")
     assert hasattr(main_window, "plot_browser")
     assert hasattr(main_window, "create_plot_from_x_range")
     assert main_window.plot_browser.count() >= 1
@@ -108,6 +111,8 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     main_window._set_import_actions_enabled(True)
     main_window._set_plot_prepare_actions_enabled(False)
     main_window._set_plot_prepare_actions_enabled(True)
+    main_window._set_export_actions_enabled(False)
+    main_window._set_export_actions_enabled(True)
     plot_widget._apply_x_axis_metadata({"x_axis_mode": enums.X_AXIS_MODE_ABSOLUTE_DATETIME, "axis_label": "time"})
     assert getattr(plot_widget.x_axis, "autoSIPrefix", False) is False
     assert "x1e" not in plot_widget.x_axis.labelString()

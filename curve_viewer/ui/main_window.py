@@ -44,6 +44,7 @@ from curve_viewer.core.session import CurveViewerSession
 from curve_viewer.core.settings_manager import AppSettings, load_app_settings, save_app_settings
 from curve_viewer.core.time_convert import convert_x_series_for_plot
 from curve_viewer.ui.curve_config_panel import CurveConfigPanel
+from curve_viewer.ui.export_worker import ExportRequest, ExportWorker
 from curve_viewer.ui.import_worker import ImportRequest, ImportWorker
 from curve_viewer.ui.plot_browser_widget import PlotBrowserWidget
 from curve_viewer.ui.plot_prepare_worker import PlotPrepareRequest, PlotPrepareWorker
@@ -74,6 +75,10 @@ class MainWindow(QMainWindow):
         self._plot_prepare_worker: PlotPrepareWorker | None = None
         self._plot_prepare_preserve_view = False
         self._last_plot_prepare_traceback = ""
+        self._export_thread: QThread | None = None
+        self._export_worker: ExportWorker | None = None
+        self._export_progress_dialog: QProgressDialog | None = None
+        self._last_export_traceback = ""
         self._range_plot_counter = 1
 
         self.source_list = QListWidget()
@@ -188,6 +193,10 @@ class MainWindow(QMainWindow):
         self.export_png_action = QAction("导出 PNG", self)
         self.export_png_action.triggered.connect(self.export_png)
         toolbar.addAction(self.export_png_action)
+
+        self.export_data_action = QAction("导出当前图页数据", self)
+        self.export_data_action.triggered.connect(self.export_current_plot_data)
+        toolbar.addAction(self.export_data_action)
 
         toolbar.addSeparator()
 
@@ -604,6 +613,7 @@ class MainWindow(QMainWindow):
         self.import_csv_action.setEnabled(enabled)
         self.import_excel_action.setEnabled(enabled)
         self.plot_action.setEnabled(enabled)
+        self.export_data_action.setEnabled(enabled)
 
     def _load_data_source(self, path: str) -> CurveDataSource:
         file_path = Path(path)
@@ -847,6 +857,7 @@ class MainWindow(QMainWindow):
         self.x_range_select_action.setEnabled(enabled)
         self.clear_x_range_action.setEnabled(enabled)
         self.create_range_plot_action.setEnabled(enabled)
+        self.export_data_action.setEnabled(enabled)
 
     def _format_curve_name(self, file_name: str, x_column: str, y_column: str) -> str:
         if self.display_options.curve_name_format == CURVE_NAME_Y_ONLY:
@@ -1067,6 +1078,194 @@ class MainWindow(QMainWindow):
         self.sync_toolbar_from_display_options(self.display_options)
         self.statusBar().showMessage("???????")
 
+    def export_current_plot_data(self) -> None:
+        page = self.current_plot_page()
+        if self._export_thread is not None:
+            self.statusBar().showMessage("Data export is already running.")
+            return
+        if self._import_thread is not None or self._plot_prepare_thread is not None:
+            self.statusBar().showMessage("Please wait for the current task to finish before exporting.")
+            return
+
+        data_source = self.session.get_data_source(page.current_source_id)
+        if data_source is None or page.current_view_config is None or not page.x_column:
+            QMessageBox.information(self, "导出当前图页数据", "当前图页没有可导出的数据")
+            return
+
+        y_columns = self._visible_y_columns_for_page(page)
+        if not y_columns:
+            QMessageBox.information(self, "导出当前图页数据", "当前图页没有可见曲线")
+            return
+
+        if page.x_range_filter is None:
+            answer = QMessageBox.question(
+                self,
+                "导出当前图页数据",
+                "当前图页没有 X 区间筛选，将导出当前图页全部数据，是否继续？",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+
+        default_dir = self._existing_dir_or_empty(self.app_settings.recent_export_dir)
+        default_name = f"{self._safe_export_stem(page.title)}.csv"
+        default_path = str(Path(default_dir) / default_name) if default_dir else default_name
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "导出当前图页数据",
+            default_path,
+            "CSV Files (*.csv);;Excel Files (*.xlsx)",
+        )
+        if not path:
+            return
+
+        suffix = Path(path).suffix.lower()
+        if suffix == ".xlsx" or "Excel" in selected_filter:
+            file_type = "xlsx"
+            if suffix != ".xlsx":
+                path = f"{path}.xlsx"
+        else:
+            file_type = "csv"
+            if suffix != ".csv":
+                path = f"{path}.csv"
+
+        request = ExportRequest(
+            file_path=path,
+            file_type=file_type,
+            source_id=data_source.source_id,
+            file_name=data_source.file_name,
+            dataframe=data_source.dataframe,
+            x_column=page.x_column,
+            y_columns=y_columns,
+            x_axis_mode=page.display_options.x_axis_mode,
+            x_range_filter=page.x_range_filter,
+        )
+        self.start_export_data(request)
+
+    def start_export_data(self, request: ExportRequest) -> None:
+        thread = QThread(self)
+        worker = ExportWorker(request)
+        worker.moveToThread(thread)
+
+        self._export_thread = thread
+        self._export_worker = worker
+        self._last_export_traceback = ""
+        self._set_export_actions_enabled(False)
+        self._show_export_progress(request.file_path)
+
+        thread.started.connect(worker.run)
+        worker.started.connect(self._on_export_started)
+        worker.progress.connect(self._on_export_progress)
+        worker.finished.connect(self._on_export_finished)
+        worker.failed.connect(self._on_export_failed)
+        worker.cancelled.connect(self._on_export_cancelled)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.cancelled.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        worker.cancelled.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._on_export_thread_finished)
+        thread.start()
+
+    def _visible_y_columns_for_page(self, page: PlotTabPage) -> list[str]:
+        if page.current_view_config is None:
+            return []
+        result: list[str] = []
+        seen: set[str] = set()
+        for curve in page.current_view_config.curves:
+            if not curve.visible or curve.y_column in seen:
+                continue
+            result.append(curve.y_column)
+            seen.add(curve.y_column)
+        return result
+
+    def _show_export_progress(self, path: str) -> None:
+        dialog = QProgressDialog("正在导出数据，请稍候...", "取消", 0, 0, self)
+        dialog.setWindowTitle("导出当前图页数据")
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(self._cancel_export)
+        dialog.setLabelText(f"正在导出 {Path(path).name}...")
+        dialog.show()
+        self._export_progress_dialog = dialog
+
+    def _close_export_progress(self) -> None:
+        if self._export_progress_dialog is not None:
+            try:
+                self._export_progress_dialog.canceled.disconnect(self._cancel_export)
+            except TypeError:
+                pass
+            self._export_progress_dialog.close()
+            self._export_progress_dialog.deleteLater()
+            self._export_progress_dialog = None
+
+    def _on_export_started(self, path: str) -> None:
+        self.statusBar().showMessage(f"开始导出: {Path(path).name}")
+
+    def _on_export_progress(self, message: str) -> None:
+        self.statusBar().showMessage(message)
+        if self._export_progress_dialog is not None:
+            self._export_progress_dialog.setLabelText(message)
+
+    def _on_export_finished(self, path: str, row_count: int, column_count: int) -> None:
+        self._close_export_progress()
+        self._set_export_actions_enabled(True)
+        self.app_settings.recent_export_dir = str(Path(path).resolve().parent)
+        self._save_app_settings()
+        self.statusBar().showMessage(f"已导出数据: {path} ({row_count} 行, {column_count} 列)")
+
+    def _on_export_failed(self, summary: str, details: str) -> None:
+        self._last_export_traceback = details
+        print(details)
+        self._close_export_progress()
+        self._set_export_actions_enabled(True)
+        self.statusBar().showMessage(f"导出数据失败: {summary}")
+        QMessageBox.warning(self, "导出当前图页数据", f"导出数据失败: {summary}")
+
+    def _on_export_cancelled(self) -> None:
+        self._close_export_progress()
+        self._set_export_actions_enabled(True)
+        self.statusBar().showMessage("数据导出已取消")
+
+    def _on_export_thread_finished(self) -> None:
+        self._export_thread = None
+        self._export_worker = None
+
+    def _cancel_export(self) -> None:
+        if self._export_worker is not None:
+            self._export_worker.cancel()
+        if self._export_progress_dialog is not None:
+            self._export_progress_dialog.setLabelText("正在取消导出...")
+        self.statusBar().showMessage("正在取消导出...")
+
+    def _set_export_actions_enabled(self, enabled: bool) -> None:
+        self.export_data_action.setEnabled(enabled)
+        self.export_png_action.setEnabled(enabled)
+        self.import_csv_action.setEnabled(enabled)
+        self.import_excel_action.setEnabled(enabled)
+        self.plot_action.setEnabled(enabled)
+        self.clear_plot_action.setEnabled(enabled)
+        self.clear_current_file_action.setEnabled(enabled)
+        self.clear_all_action.setEnabled(enabled)
+        self.settings_action.setEnabled(enabled)
+        self.new_plot_action.setEnabled(enabled)
+        self.duplicate_plot_action.setEnabled(enabled)
+        self.rename_plot_action.setEnabled(enabled)
+        self.close_plot_tab_action.setEnabled(enabled)
+        self.x_range_select_action.setEnabled(enabled)
+        self.clear_x_range_action.setEnabled(enabled)
+        self.create_range_plot_action.setEnabled(enabled)
+
+    def _safe_export_stem(self, value: str) -> str:
+        invalid = '<>:"/\\|?*'
+        cleaned = "".join("_" if character in invalid else character for character in str(value).strip())
+        return cleaned or "curve_view_data"
+
     def export_png(self) -> None:
         if not self.plot_widget.has_visible_curves():
             QMessageBox.information(self, "导出 PNG", "当前没有可导出的曲线")
@@ -1102,6 +1301,11 @@ class MainWindow(QMainWindow):
         if self._plot_prepare_thread is not None:
             self._cancel_plot_prepare()
             QMessageBox.information(self, "正在绘图", "绘图数据仍在准备，已请求取消。请等待绘图准备结束后再关闭窗口。")
+            event.ignore()
+            return
+        if self._export_thread is not None:
+            self._cancel_export()
+            QMessageBox.information(self, "正在导出", "导出任务仍在执行，已请求取消。请等待导出结束后再关闭窗口。")
             event.ignore()
             return
         size = self.size()

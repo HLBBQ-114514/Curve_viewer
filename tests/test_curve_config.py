@@ -16,6 +16,8 @@ from curve_viewer.core.plot_enums import (
     NAN_POLICY_CONNECT,
     X_AXIS_MODE_ABSOLUTE_DATETIME,
     X_AXIS_MODE_RAW,
+    Y_AXIS_LEFT,
+    Y_AXIS_RIGHT,
 )
 
 
@@ -23,6 +25,7 @@ def test_plot_curve_config_defaults() -> None:
     curve = PlotCurveConfig()
 
     assert curve.visible is True
+    assert curve.axis == Y_AXIS_LEFT
     assert curve.line_width >= 1.0
     assert curve.show_symbols is None
     assert curve.symbol_size is None
@@ -151,3 +154,9 @@ def test_plot_view_config_has_display_options() -> None:
     view = PlotViewConfig()
 
     assert isinstance(view.display_options, PlotDisplayOptions)
+
+
+def test_plot_curve_config_normalizes_axis() -> None:
+    assert PlotCurveConfig(axis=Y_AXIS_RIGHT).axis == Y_AXIS_RIGHT
+    assert PlotCurveConfig(axis="右轴").axis == Y_AXIS_RIGHT
+    assert PlotCurveConfig(axis="bad").axis == Y_AXIS_LEFT

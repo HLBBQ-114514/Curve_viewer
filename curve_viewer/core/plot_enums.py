@@ -63,6 +63,13 @@ VALID_VIEW_MODES = {
     VIEW_MODE_COMPARE_PLACEHOLDER,
 }
 
+Y_AXIS_LEFT = "left"
+Y_AXIS_RIGHT = "right"
+VALID_Y_AXES = {
+    Y_AXIS_LEFT,
+    Y_AXIS_RIGHT,
+}
+
 X_AXIS_MODE_RAW = "raw"
 X_AXIS_MODE_ABSOLUTE_DATETIME = "absolute_datetime"
 X_AXIS_MODE_RELATIVE_SECONDS = "relative_seconds"
@@ -180,6 +187,17 @@ X_AXIS_MODE_ALIASES = {
     "relative_days": X_AXIS_MODE_RELATIVE_DAYS,
 }
 
+Y_AXIS_ALIASES = {
+    "left": Y_AXIS_LEFT,
+    "right": Y_AXIS_RIGHT,
+    "左轴": Y_AXIS_LEFT,
+    "右轴": Y_AXIS_RIGHT,
+    "左": Y_AXIS_LEFT,
+    "右": Y_AXIS_RIGHT,
+    "left axis": Y_AXIS_LEFT,
+    "right axis": Y_AXIS_RIGHT,
+}
+
 
 def _normalize(value: object, valid_values: set[str], aliases: Mapping[str, str], default: str) -> str:
     if value is None:
@@ -228,3 +246,7 @@ def normalize_color_scheme(value: object) -> str:
 
 def normalize_x_axis_mode(value: object) -> str:
     return _normalize(value, VALID_X_AXIS_MODES, X_AXIS_MODE_ALIASES, X_AXIS_MODE_RAW)
+
+
+def normalize_y_axis(value: object) -> str:
+    return _normalize(value, VALID_Y_AXES, Y_AXIS_ALIASES, Y_AXIS_LEFT)

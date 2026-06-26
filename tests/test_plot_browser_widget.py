@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotViewConfig
+from curve_viewer.core.plot_enums import Y_AXIS_RIGHT
 
 
 def test_plot_browser_widget_manages_tabs_without_dataframes() -> None:
@@ -50,7 +51,7 @@ def test_duplicate_plot_page_copies_view_config_not_dataframe() -> None:
     page = browser.current_plot_page()
     assert page is not None
 
-    curve = PlotCurveConfig(source_id="source-1", x_column="x", y_column="y", display_name="y")
+    curve = PlotCurveConfig(source_id="source-1", x_column="x", y_column="y", display_name="y", axis=Y_AXIS_RIGHT)
     page.set_view_config(PlotViewConfig(view_id=page.view_id, title="Plot 1", curves=[curve]))
     page.current_source_id = "source-1"
     page.x_column = "x"
@@ -66,6 +67,7 @@ def test_duplicate_plot_page_copies_view_config_not_dataframe() -> None:
     assert duplicate.current_view_config is not page.current_view_config
     assert duplicate.current_view_config is not None
     assert duplicate.current_view_config.curves[0].source_id == "source-1"
+    assert duplicate.current_view_config.curves[0].axis == Y_AXIS_RIGHT
     assert duplicate.x_range_filter == (2.0, 5.0)
     assert duplicate.x_range_selection == (1.0, 6.0)
     assert not hasattr(duplicate, "dataframe")

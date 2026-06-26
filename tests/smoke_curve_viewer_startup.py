@@ -69,6 +69,7 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
         "clear_plot",
         "plot_curves",
         "set_curve_visible",
+        "set_curve_axis",
         "update_curve_style",
         "set_grid_visible",
         "set_legend_visible",
@@ -94,6 +95,7 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert hasattr(panel, "curve_visibility_changed")
     assert hasattr(panel, "curve_name_changed")
     assert hasattr(panel, "curve_style_changed")
+    assert hasattr(panel, "curve_axis_changed")
     assert hasattr(main_window, "start_import_file")
     assert hasattr(main_window, "_set_import_actions_enabled")
     assert hasattr(main_window, "_cancel_import")

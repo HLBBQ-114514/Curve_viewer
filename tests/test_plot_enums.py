@@ -19,6 +19,7 @@ def test_valid_keys_return_unchanged() -> None:
     assert enums.normalize_nan_policy(enums.NAN_POLICY_CONNECT) == enums.NAN_POLICY_CONNECT
     assert enums.normalize_color_scheme(enums.COLOR_SCHEME_HIGH_CONTRAST) == enums.COLOR_SCHEME_HIGH_CONTRAST
     assert enums.normalize_x_axis_mode(enums.X_AXIS_MODE_RELATIVE_HOURS) == enums.X_AXIS_MODE_RELATIVE_HOURS
+    assert enums.normalize_y_axis(enums.Y_AXIS_RIGHT) == enums.Y_AXIS_RIGHT
 
 
 def test_chinese_aliases_normalize_to_canonical_keys() -> None:
@@ -49,6 +50,7 @@ def test_invalid_or_empty_values_return_defaults() -> None:
     assert enums.normalize_nan_policy("bad") == enums.NAN_POLICY_BREAK
     assert enums.normalize_color_scheme("bad") == enums.COLOR_SCHEME_DEFAULT
     assert enums.normalize_x_axis_mode("bad") == enums.X_AXIS_MODE_RAW
+    assert enums.normalize_y_axis("bad") == enums.Y_AXIS_LEFT
 
 
 def test_valid_sets_contain_only_ascii_keys() -> None:
@@ -61,6 +63,7 @@ def test_valid_sets_contain_only_ascii_keys() -> None:
         enums.VALID_COLOR_SCHEMES,
         enums.VALID_VIEW_MODES,
         enums.VALID_X_AXIS_MODES,
+        enums.VALID_Y_AXES,
     ]
 
     for values in valid_sets:
@@ -75,3 +78,9 @@ def test_normalize_results_are_always_valid_keys() -> None:
     assert enums.normalize_nan_policy("\u7a7a\u503c\u5904\u65ad\u5f00") in enums.VALID_NAN_POLICIES
     assert enums.normalize_color_scheme("\u67d4\u548c") in enums.VALID_COLOR_SCHEMES
     assert enums.normalize_x_axis_mode("相对时间（天）") in enums.VALID_X_AXIS_MODES
+
+def test_normalize_y_axis_aliases() -> None:
+    assert enums.normalize_y_axis("\u5de6\u8f74") == enums.Y_AXIS_LEFT
+    assert enums.normalize_y_axis("\u53f3\u8f74") == enums.Y_AXIS_RIGHT
+    assert enums.normalize_y_axis("right axis") == enums.Y_AXIS_RIGHT
+    assert enums.normalize_y_axis("bad") == enums.Y_AXIS_LEFT

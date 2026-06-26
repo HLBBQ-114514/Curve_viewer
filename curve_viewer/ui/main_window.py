@@ -39,6 +39,9 @@ from curve_viewer.core.plot_enums import (
     X_AXIS_MODE_RELATIVE_HOURS,
     X_AXIS_MODE_RELATIVE_MINUTES,
     X_AXIS_MODE_RELATIVE_SECONDS,
+    Y_AXIS_LEFT,
+    Y_AXIS_RIGHT,
+    normalize_y_axis,
 )
 from curve_viewer.core.session import CurveViewerSession
 from curve_viewer.core.settings_manager import AppSettings, load_app_settings, save_app_settings
@@ -100,6 +103,7 @@ class MainWindow(QMainWindow):
         self.config_panel.curve_visibility_changed.connect(self.on_curve_visibility_changed)
         self.config_panel.curve_name_changed.connect(self.on_curve_name_changed)
         self.config_panel.curve_style_changed.connect(self.on_curve_style_changed)
+        self.config_panel.curve_axis_changed.connect(self.on_curve_axis_changed)
         self.apply_plot_display_options(self.display_options, refresh_current_plot=False, save_settings=False)
         self._on_plot_page_changed(self.current_plot_page())
 
@@ -711,7 +715,7 @@ class MainWindow(QMainWindow):
                     x_column=x_column,
                     y_column=y_column,
                     display_name=display_name,
-                    axis="left",
+                    axis=Y_AXIS_LEFT,
                     visible=True,
                     color=self._color_for_index(index),
                     line_width=self.display_options.default_line_width,
@@ -1013,6 +1017,19 @@ class MainWindow(QMainWindow):
                 if hasattr(curve, key):
                     setattr(curve, key, value)
         self.statusBar().showMessage("曲线样式已更新")
+
+    def on_curve_axis_changed(self, curve_id: str, axis: str) -> None:
+        axis_key = normalize_y_axis(axis)
+        curve = self._find_current_curve(curve_id)
+        if curve is None:
+            return
+        curve.axis = axis_key
+        if curve_id in self._current_curve_configs:
+            self._current_curve_configs[curve_id].axis = axis_key
+        self.plot_widget.set_curve_axis(curve_id, axis_key)
+        self.refresh_current_plot(preserve_view=True)
+        axis_label = "right" if axis_key == Y_AXIS_RIGHT else "left"
+        self.statusBar().showMessage(f"Curve Y axis changed to {axis_label}")
 
     def _find_current_curve(self, curve_id: str) -> PlotCurveConfig | None:
         if self.current_view_config is None:

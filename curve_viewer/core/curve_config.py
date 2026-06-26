@@ -11,6 +11,7 @@ from curve_viewer.core.plot_enums import (
     LEGEND_TOP_RIGHT,
     NAN_POLICY_BREAK,
     X_AXIS_MODE_RAW,
+    Y_AXIS_LEFT,
     normalize_background_mode,
     normalize_color_scheme,
     normalize_curve_name_format,
@@ -18,6 +19,7 @@ from curve_viewer.core.plot_enums import (
     normalize_legend_position,
     normalize_nan_policy,
     normalize_x_axis_mode,
+    normalize_y_axis,
 )
 
 
@@ -37,7 +39,7 @@ class PlotCurveConfig:
     x_column: str = ""
     y_column: str = ""
     display_name: str = ""
-    axis: str = "left"
+    axis: str = Y_AXIS_LEFT
     visible: bool = True
     color: str | None = None
     line_width: float = 2.0
@@ -45,6 +47,9 @@ class PlotCurveConfig:
     symbol_size: int | None = None
     name_is_custom: bool = False
     line_width_is_custom: bool = False
+
+    def __post_init__(self) -> None:
+        self.axis = normalize_y_axis(self.axis)
 
 
 @dataclass

@@ -11,7 +11,7 @@ from PyQt5.QtCore import QObject, pyqtSignal, pyqtSlot
 
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions
 from curve_viewer.core.downsample import downsample_min_max
-from curve_viewer.core.plot_enums import NAN_POLICY_BREAK, NAN_POLICY_CONNECT
+from curve_viewer.core.plot_enums import NAN_POLICY_BREAK, NAN_POLICY_CONNECT, normalize_y_axis
 from curve_viewer.core.time_convert import convert_x_series_for_plot
 
 
@@ -37,6 +37,7 @@ class PreparedCurvePayload:
     file_name: str
     x_column: str
     y_column: str
+    axis: str
     x_values: np.ndarray
     y_values: np.ndarray
     color: str | None
@@ -155,6 +156,7 @@ def prepare_plot_data(
                 file_name=curve.source_name or request.file_name,
                 x_column=curve.x_column,
                 y_column=curve.y_column,
+                axis=normalize_y_axis(curve.axis),
                 x_values=x_ds,
                 y_values=y_ds,
                 color=curve.color,

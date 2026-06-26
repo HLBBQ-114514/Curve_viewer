@@ -30,6 +30,9 @@ from curve_viewer.core.plot_enums import (
     NAN_POLICY_CONNECT,
     X_AXIS_MODE_ABSOLUTE_DATETIME,
     X_AXIS_MODE_RAW,
+    Y_AXIS_LEFT,
+    Y_AXIS_RIGHT,
+    normalize_y_axis,
 )
 from curve_viewer.core.time_convert import convert_x_series_for_plot
 
@@ -126,6 +129,7 @@ class CurvePlotWidget(QWidget):
         self.curve_items: dict[str, pg.PlotDataItem] = {}
         self.curve_configs: dict[str, PlotCurveConfig] = {}
         self.curve_data: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self.curve_axes: dict[str, str] = {}
         self._last_curve_payloads: list[dict[str, Any]] = []
         self.last_x_axis_metadata: dict[str, Any] = {}
         self._default_background_mode = BACKGROUND_DEFAULT
@@ -135,6 +139,14 @@ class CurvePlotWidget(QWidget):
         self.plot_widget = pg.PlotWidget(axisItems={"bottom": self.x_axis})
         self.plot_item = self.plot_widget.getPlotItem()
         self.legend = self.plot_item.addLegend()
+        self.right_viewbox = pg.ViewBox()
+        self.plot_item.showAxis("right")
+        self.plot_item.scene().addItem(self.right_viewbox)
+        self.plot_item.getAxis("right").linkToView(self.right_viewbox)
+        self.right_viewbox.setXLink(self.plot_item.vb)
+        self.plot_item.vb.sigResized.connect(self._sync_right_viewbox_geometry)
+        self._sync_right_viewbox_geometry()
+        self._update_right_axis_visibility()
 
         self.plot_widget.setMouseEnabled(x=True, y=True)
         self.plot_widget.getViewBox().setMouseMode(pg.ViewBox.PanMode)
@@ -158,7 +170,9 @@ class CurvePlotWidget(QWidget):
 
     def reset_view(self) -> None:
         self.plot_item.enableAutoRange(axis=pg.ViewBox.XYAxes, enable=True)
+        self.right_viewbox.enableAutoRange(axis=pg.ViewBox.YAxis, enable=True)
         self.plot_item.autoRange()
+        self.right_viewbox.autoRange()
 
     def plot_curves(
         self,
@@ -205,6 +219,7 @@ class CurvePlotWidget(QWidget):
                 source_name=payload.file_name,
                 x_column=payload.x_column,
                 y_column=payload.y_column,
+                axis=getattr(payload, "axis", Y_AXIS_LEFT),
                 display_name=payload.display_name,
                 visible=payload.visible,
                 color=payload.color,
@@ -216,14 +231,16 @@ class CurvePlotWidget(QWidget):
             )
             item = self._create_plot_item(curve, payload.x_values, payload.y_values)
             item.setVisible(curve.visible)
-            self.plot_item.addItem(item)
+            self._add_curve_item(item, curve)
             self.curve_items[curve.curve_id] = item
             self.curve_configs[curve.curve_id] = curve
+            self.curve_axes[curve.curve_id] = curve.axis
             self.curve_data[curve.curve_id] = (payload.x_values, payload.y_values)
 
         self.last_x_axis_metadata = dict(result.x_axis_metadata or {})
         self._apply_x_axis_metadata(self.last_x_axis_metadata)
         self._rebuild_legend()
+        self._update_right_axis_visibility()
         if preserve_view and view_range:
             self.restore_view_range(view_range)
         else:
@@ -319,6 +336,7 @@ class CurvePlotWidget(QWidget):
         config.visible = visible
         item.setVisible(visible)
         self._rebuild_legend()
+        self._update_right_axis_visibility()
 
     def update_curve_style(self, curve_id: str, style: dict) -> None:
         config = self.curve_configs.get(curve_id)
@@ -335,12 +353,31 @@ class CurvePlotWidget(QWidget):
             config.line_width_is_custom = bool(style.get("line_width_is_custom", True))
         if "color" in style and style["color"]:
             config.color = str(style["color"])
+        if "axis" in style:
+            self.set_curve_axis(curve_id, str(style["axis"]))
+            return
         if "show_symbols" in style:
             config.show_symbols = bool(style["show_symbols"])
         if "symbol_size" in style:
             config.symbol_size = int(style["symbol_size"])
 
         self._apply_item_style(item, config, *data)
+        self._rebuild_legend()
+
+    def set_curve_axis(self, curve_id: str, axis: str) -> None:
+        config = self.curve_configs.get(curve_id)
+        item = self.curve_items.get(curve_id)
+        if config is None or item is None:
+            return
+        old_axis = normalize_y_axis(config.axis)
+        new_axis = normalize_y_axis(axis)
+        if old_axis == new_axis:
+            return
+        self._remove_item_from_axis(item, old_axis)
+        config.axis = new_axis
+        self.curve_axes[curve_id] = new_axis
+        self._add_curve_item(item, config)
+        self._update_right_axis_visibility()
         self._rebuild_legend()
 
     def export_png(self, path: str) -> None:
@@ -462,17 +499,20 @@ class CurvePlotWidget(QWidget):
             if first_axis_metadata is None:
                 first_axis_metadata = axis_metadata
 
+            curve.axis = normalize_y_axis(curve.axis)
             item = self._create_plot_item(curve, x_ds, y_ds)
             item.setVisible(curve.visible)
-            self.plot_item.addItem(item)
+            self._add_curve_item(item, curve)
             self.curve_items[curve.curve_id] = item
             self.curve_configs[curve.curve_id] = curve
+            self.curve_axes[curve.curve_id] = curve.axis
             self.curve_data[curve.curve_id] = (x_ds, y_ds)
             drawn_count += 1
 
         self.last_x_axis_metadata = first_axis_metadata or {}
         self._apply_x_axis_metadata(first_axis_metadata)
         self._rebuild_legend()
+        self._update_right_axis_visibility()
         if preserve_view and view_range:
             self.restore_view_range(view_range)
         else:
@@ -517,11 +557,50 @@ class CurvePlotWidget(QWidget):
         return x_ds, y_ds, axis_metadata
 
     def _remove_curve_items(self) -> None:
-        for item in list(self.curve_items.values()):
-            self.plot_item.removeItem(item)
+        for curve_id, item in list(self.curve_items.items()):
+            self._remove_item_from_axis(item, self.curve_axes.get(curve_id, Y_AXIS_LEFT))
         self.curve_items.clear()
         self.curve_configs.clear()
         self.curve_data.clear()
+        self.curve_axes.clear()
+        self._update_right_axis_visibility()
+
+    def _add_curve_item(self, item: pg.PlotDataItem, curve: PlotCurveConfig) -> None:
+        axis = normalize_y_axis(curve.axis)
+        curve.axis = axis
+        if axis == Y_AXIS_RIGHT:
+            self.right_viewbox.addItem(item)
+        else:
+            self.plot_item.addItem(item)
+
+    def _remove_item_from_axis(self, item: pg.PlotDataItem, axis: str) -> None:
+        try:
+            if normalize_y_axis(axis) == Y_AXIS_RIGHT:
+                self.right_viewbox.removeItem(item)
+            else:
+                self.plot_item.removeItem(item)
+        except Exception:
+            for container in (self.plot_item, self.right_viewbox):
+                try:
+                    container.removeItem(item)
+                except Exception:
+                    pass
+
+    def _update_right_axis_visibility(self) -> None:
+        visible = any(
+            normalize_y_axis(config.axis) == Y_AXIS_RIGHT and config.visible
+            for config in self.curve_configs.values()
+        )
+        self.plot_item.showAxis("right", visible)
+        self.right_viewbox.setVisible(visible)
+        if visible:
+            self._sync_right_viewbox_geometry()
+            self.right_viewbox.enableAutoRange(axis=pg.ViewBox.YAxis, enable=True)
+            self.right_viewbox.autoRange()
+
+    def _sync_right_viewbox_geometry(self) -> None:
+        self.right_viewbox.setGeometry(self.plot_item.vb.sceneBoundingRect())
+        self.right_viewbox.linkedViewChanged(self.plot_item.vb, self.right_viewbox.XAxis)
 
     def _create_plot_item(self, curve: PlotCurveConfig, x_values: np.ndarray, y_values: np.ndarray) -> pg.PlotDataItem:
         item = pg.PlotDataItem()

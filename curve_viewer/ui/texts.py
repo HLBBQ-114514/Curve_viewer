@@ -25,6 +25,8 @@ from curve_viewer.core.plot_enums import (
     NAN_POLICY_CONNECT,
     VIEW_MODE_COMPARE_PLACEHOLDER,
     VIEW_MODE_SINGLE_FILE,
+    Y_AXIS_LEFT,
+    Y_AXIS_RIGHT,
     X_AXIS_MODE_ABSOLUTE_DATETIME,
     X_AXIS_MODE_RAW,
     X_AXIS_MODE_RELATIVE_DAYS,
@@ -83,6 +85,11 @@ X_AXIS_MODE_LABELS = {
     X_AXIS_MODE_RELATIVE_DAYS: "相对时间（天）",
 }
 
+Y_AXIS_LABELS = {
+    Y_AXIS_LEFT: "左轴",
+    Y_AXIS_RIGHT: "右轴",
+}
+
 ZH_CN_LABELS = {
     **{f"draw_mode.{key}": value for key, value in DRAW_MODE_LABELS.items()},
     **{f"background.{key}": value for key, value in BACKGROUND_LABELS.items()},
@@ -92,6 +99,7 @@ ZH_CN_LABELS = {
     **{f"color_scheme.{key}": value for key, value in COLOR_SCHEME_LABELS.items()},
     **{f"view_mode.{key}": value for key, value in VIEW_MODE_LABELS.items()},
     **{f"x_axis_mode.{key}": value for key, value in X_AXIS_MODE_LABELS.items()},
+    **{f"y_axis.{key}": value for key, value in Y_AXIS_LABELS.items()},
 }
 
 UI_TEXTS = {
@@ -226,3 +234,7 @@ def view_mode_label(key: str) -> str:
 
 def x_axis_mode_label(key: str) -> str:
     return X_AXIS_MODE_LABELS.get(key, key)
+
+
+def y_axis_label(key: str) -> str:
+    return Y_AXIS_LABELS.get(key, key)

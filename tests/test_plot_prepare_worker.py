@@ -3,7 +3,7 @@ from __future__ import annotations
 import pandas as pd
 
 from curve_viewer.core.curve_config import PlotCurveConfig, PlotDisplayOptions
-from curve_viewer.core.plot_enums import X_AXIS_MODE_ABSOLUTE_DATETIME, X_AXIS_MODE_RAW, X_AXIS_MODE_RELATIVE_HOURS
+from curve_viewer.core.plot_enums import X_AXIS_MODE_ABSOLUTE_DATETIME, X_AXIS_MODE_RAW, X_AXIS_MODE_RELATIVE_HOURS, Y_AXIS_RIGHT
 from curve_viewer.ui.plot_prepare_worker import (
     PlotPrepareRequest,
     PlotPrepareWorker,
@@ -83,6 +83,17 @@ def test_prepare_plot_data_relative_hours() -> None:
     assert result.curves[0].x_values[0] == 0
     assert result.curves[0].x_values[1] == 1
     assert result.displayed_point_count == 200
+
+
+def test_prepare_plot_data_preserves_curve_axis() -> None:
+    options = PlotDisplayOptions(x_axis_mode=X_AXIS_MODE_RAW, max_display_points=1000)
+    request = _request(options, point_count=10)
+    curve = next(iter(request.curve_configs.values()))
+    curve.axis = Y_AXIS_RIGHT
+
+    result = prepare_plot_data(request)
+
+    assert result.curves[0].axis == Y_AXIS_RIGHT
 
 
 def test_prepare_plot_data_does_not_require_ui_objects() -> None:

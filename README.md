@@ -134,3 +134,11 @@ core 层不依赖 PyQt5 / pyqtgraph；UI 层通过 core 数据模型读取数据
 - 导出列包含原始 X 列、图上使用的 `_plot_x` 列和当前可见 Y 列。
 - CSV 导出使用 `utf-8-sig`，便于 Windows Excel 正确识别中文列名。
 - Excel 导出使用 `.xlsx`，超过单 sheet 行数限制时提示改用 CSV。
+## Left / Right Y Axis
+
+- Each curve can be assigned to the left Y axis or the right Y axis.
+- Curves use the left axis by default; the current implementation supports one right axis.
+- The curve configuration table order is: Visible | Curve name | X column | Y column | Y axis | Line width | Color | File.
+- The File column is placed last and keeps the full file name in the tooltip.
+- Right-click the Y column or Y axis cell to choose left or right axis.
+- Axis configuration is stored with stable internal keys: `left` and `right`.

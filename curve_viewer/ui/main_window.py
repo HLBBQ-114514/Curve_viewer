@@ -122,19 +122,19 @@ class MainWindow(QMainWindow):
 
         toolbar.addSeparator()
 
-        self.new_plot_action = QAction("???", self)
+        self.new_plot_action = QAction("新建图", self)
         self.new_plot_action.triggered.connect(self.new_plot_view)
         toolbar.addAction(self.new_plot_action)
 
-        self.duplicate_plot_action = QAction("???", self)
+        self.duplicate_plot_action = QAction("复制图", self)
         self.duplicate_plot_action.triggered.connect(self.duplicate_current_plot_view)
         toolbar.addAction(self.duplicate_plot_action)
 
-        self.rename_plot_action = QAction("????", self)
+        self.rename_plot_action = QAction("重命名图", self)
         self.rename_plot_action.triggered.connect(self.rename_current_plot_view)
         toolbar.addAction(self.rename_plot_action)
 
-        self.close_plot_tab_action = QAction("???", self)
+        self.close_plot_tab_action = QAction("关闭图", self)
         self.close_plot_tab_action.triggered.connect(self.close_current_plot_view)
         toolbar.addAction(self.close_plot_tab_action)
 
@@ -792,15 +792,15 @@ class MainWindow(QMainWindow):
     def _on_plot_prepare_finished(self, result) -> None:
         page = self.plot_browser.get_plot_page(result.view_id)
         if page is None:
-            self.statusBar().showMessage("?????????????")
+            self.statusBar().showMessage("绘图结果已丢弃：图页已关闭")
             self._set_plot_prepare_actions_enabled(True)
             return
         if result.request_id and page.last_request_id != result.request_id:
-            self.statusBar().showMessage("?????????????")
+            self.statusBar().showMessage("绘图结果已丢弃：请求已过期")
             self._set_plot_prepare_actions_enabled(True)
             return
 
-        self.statusBar().showMessage("??????...")
+        self.statusBar().showMessage("正在绘制曲线...")
         page.plot_widget.plot_prepared_curves(
             result,
             display_options=page.display_options,
@@ -819,9 +819,9 @@ class MainWindow(QMainWindow):
 
         warning = self._x_axis_warning(page)
         summary = (
-            f"?????{result.curve_count} ????"
-            f"?? {result.raw_point_count} ???? {result.displayed_point_count} ??"
-            f"?? {result.elapsed_seconds:.2f} s"
+            f"绘图完成：{result.curve_count} 条曲线，"
+            f"原始 {result.raw_point_count} 点，显示 {result.displayed_point_count} 点，"
+            f"用时 {result.elapsed_seconds:.2f} s"
         )
         self.statusBar().showMessage(warning or summary)
         self._set_plot_prepare_actions_enabled(True)
@@ -914,7 +914,7 @@ class MainWindow(QMainWindow):
             self.settings_dialog.set_display_options(self.display_options)
         if refresh_current_plot:
             if not self.refresh_current_plot(preserve_view=True):
-                self.statusBar().showMessage("?????????????????????")
+                self.statusBar().showMessage("设置已保存，将用于后续绘图")
         if save_settings:
             self._save_app_settings()
 
@@ -1028,8 +1028,8 @@ class MainWindow(QMainWindow):
             self._current_curve_configs[curve_id].axis = axis_key
         self.plot_widget.set_curve_axis(curve_id, axis_key)
         self.refresh_current_plot(preserve_view=True)
-        axis_label = "right" if axis_key == Y_AXIS_RIGHT else "left"
-        self.statusBar().showMessage(f"Curve Y axis changed to {axis_label}")
+        axis_label = "右轴" if axis_key == Y_AXIS_RIGHT else "左轴"
+        self.statusBar().showMessage(f"曲线 Y 轴已切换为 {axis_label}")
 
     def _find_current_curve(self, curve_id: str) -> PlotCurveConfig | None:
         if self.current_view_config is None:
@@ -1051,12 +1051,12 @@ class MainWindow(QMainWindow):
         if self.session.active_view_id == page.view_id:
             self.session.active_view_id = None
         if update_status:
-            self.statusBar().showMessage("??????")
+            self.statusBar().showMessage("已清空当前图")
 
     def clear_current_file(self) -> None:
         item = self.source_list.currentItem()
         if item is None:
-            self.statusBar().showMessage("??????????")
+            self.statusBar().showMessage("没有可清空的当前文件")
             return
 
         source_id = str(item.data(Qt.UserRole))
@@ -1077,7 +1077,7 @@ class MainWindow(QMainWindow):
         else:
             self.config_panel.set_data_source(None)
         self._on_plot_page_changed(self.current_plot_page())
-        self.statusBar().showMessage("???????")
+        self.statusBar().showMessage("已清空当前文件")
 
     def clear_all(self) -> None:
         self.source_list.clear()
@@ -1093,7 +1093,7 @@ class MainWindow(QMainWindow):
         self._current_curve_payloads.clear()
         self._current_curve_configs.clear()
         self.sync_toolbar_from_display_options(self.display_options)
-        self.statusBar().showMessage("???????")
+        self.statusBar().showMessage("已清空全部数据")
 
     def export_current_plot_data(self) -> None:
         page = self.current_plot_page()

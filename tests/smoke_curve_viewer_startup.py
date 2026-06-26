@@ -111,6 +111,12 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert hasattr(main_window, "_start_metadata_load")
     assert hasattr(main_window, "_start_data_load")
     assert hasattr(main_window, "_ensure_folder_entry_ready_for_plot")
+    assert hasattr(main_window, "current_view_state")
+    assert hasattr(main_window, "update_current_view_state")
+    assert hasattr(main_window, "request_render_current_view")
+    assert hasattr(main_window, "apply_curve_config_update")
+    assert hasattr(main_window, "apply_display_options_update")
+    assert hasattr(main_window, "build_plot_prepare_request_from_state")
     assert hasattr(main_window, "plot_browser")
     assert hasattr(main_window, "create_plot_from_x_range")
     assert main_window.plot_browser.count() >= 1
@@ -127,6 +133,16 @@ def test_gui_smoke_constructs_core_widgets(tmp_path) -> None:
     assert [entry.file_name for entry in entries] == ["folder_sample.csv"]
     assert main_window.source_list.count() == 1
     assert main_window.source_list.item(0).data(Qt.UserRole + 1) == "folder_entry"
+    data_source = main_window.load_file(str(folder_csv), show_errors=False)
+    assert data_source is not None
+    curve = PlotCurveConfig(source_id=data_source.source_id, source_name=data_source.file_name, x_column="x", y_column="y")
+    page = main_window.current_plot_page()
+    page.set_view_config(PlotViewConfig(view_id=page.view_id, title="State smoke", curves=[curve]))
+    request = main_window.build_plot_prepare_request_from_state(page.state, data_source, request_id="request-smoke")
+    assert request.view_id == page.view_id
+    assert request.request_id == "request-smoke"
+    assert request.x_column == "x"
+    assert request.y_columns == ["y"]
     plot_widget._apply_x_axis_metadata({"x_axis_mode": enums.X_AXIS_MODE_ABSOLUTE_DATETIME, "axis_label": "time"})
     assert getattr(plot_widget.x_axis, "autoSIPrefix", False) is False
     assert "x1e" not in plot_widget.x_axis.labelString()

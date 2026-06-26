@@ -6,6 +6,7 @@ from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import QTabWidget
 
 from curve_viewer.core.curve_config import PlotDisplayOptions, PlotViewConfig
+from curve_viewer.core.view_state import PlotViewState
 from curve_viewer.ui.plot_tab_page import PlotTabPage
 
 
@@ -28,13 +29,20 @@ class PlotBrowserWidget(QTabWidget):
         title: str | None = None,
         display_options: PlotDisplayOptions | None = None,
         view_config: PlotViewConfig | None = None,
+        state: PlotViewState | None = None,
         make_current: bool = True,
     ) -> PlotTabPage:
-        view_id = view_config.view_id if view_config is not None else PlotViewConfig().view_id
-        page_title = title or f"图 {self._next_index}"
+        view_id = state.view_id if state is not None else (view_config.view_id if view_config is not None else PlotViewConfig().view_id)
+        page_title = title or (state.title if state is not None else f"? {self._next_index}")
         self._next_index += 1
         options = (display_options or self._default_display_options).normalized()
-        page = PlotTabPage(view_id=view_id, title=page_title, display_options=replace(options), view_config=view_config)
+        page = PlotTabPage(
+            view_id=view_id,
+            title=page_title,
+            display_options=replace(options),
+            view_config=view_config,
+            state=state,
+        )
         index = self.addTab(page, page_title)
         if make_current:
             self.setCurrentIndex(index)
@@ -59,39 +67,39 @@ class PlotBrowserWidget(QTabWidget):
         page = self.get_plot_page(view_id)
         return page.current_view_config if page is not None else None
 
+    def get_view_state(self, view_id: str) -> PlotViewState | None:
+        page = self.get_plot_page(view_id)
+        return page.state if page is not None else None
+
     def duplicate_current_view(self) -> PlotTabPage | None:
         current = self.current_plot_page()
         if current is None:
             return None
-        title = f"{current.title} - 副本"
+        title = f"{current.title} - ??"
         placeholder = PlotViewConfig(title=title)
-        view_config = current.clone_view_config(placeholder.view_id, title)
-        page = self.add_plot_view(
-            title=title,
-            display_options=replace(current.display_options),
-            view_config=view_config or placeholder,
-            make_current=True,
-        )
-        page.current_source_id = current.current_source_id
-        page.x_column = current.x_column
-        page.y_columns = list(current.y_columns)
-        page.view_range = current.view_range
-        page.x_range_selection_enabled = current.x_range_selection_enabled
-        page.x_range_selection = current.x_range_selection
-        page.x_range_filter = current.x_range_filter
-        page.x_range_axis_mode = current.x_range_axis_mode
+        state = current.state.clone_for_new_view(placeholder.view_id, title)
+        page = self.add_plot_view(title=title, state=state, make_current=True)
         if page.x_range_selection_enabled and page.x_range_selection is not None:
             page.plot_widget.set_x_range_selection(*page.x_range_selection)
-        page.dirty = True
         return page
+
+    def add_x_range_view(
+        self,
+        source_page: PlotTabPage,
+        title: str,
+        x_range_filter: tuple[float, float],
+        axis_mode: str,
+        make_current: bool = True,
+    ) -> PlotTabPage:
+        placeholder = PlotViewConfig(title=title)
+        state = source_page.state.clone_with_x_range(placeholder.view_id, title, x_range_filter, axis_mode)
+        return self.add_plot_view(title=title, state=state, make_current=make_current)
 
     def rename_current_view(self, title: str) -> None:
         page = self.current_plot_page()
         if page is None:
             return
         page.title = title
-        if page.current_view_config is not None:
-            page.current_view_config.title = title
         self.setTabText(self.currentIndex(), title)
 
     def close_current_view(self) -> None:

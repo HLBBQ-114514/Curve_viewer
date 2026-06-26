@@ -56,6 +56,7 @@ from curve_viewer.core.plot_enums import (
 from curve_viewer.core.session import CurveViewerSession
 from curve_viewer.core.settings_manager import AppSettings, load_app_settings, save_app_settings
 from curve_viewer.core.time_convert import convert_x_series_for_plot
+from curve_viewer.core.view_state import PlotViewState
 from curve_viewer.ui.curve_config_panel import CurveConfigPanel
 from curve_viewer.ui.export_worker import ExportRequest, ExportWorker
 from curve_viewer.ui.folder_file_worker import DataLoadRequest, DataLoadWorker, MetadataRequest, MetadataWorker
@@ -252,6 +253,47 @@ class MainWindow(QMainWindow):
         self._connect_plot_page_signals(page)
         return page
 
+    def current_view_state(self) -> PlotViewState | None:
+        page = self.plot_browser.current_plot_page()
+        return page.state if page is not None else None
+
+    def update_current_view_state(self, **patch) -> None:
+        page = self.current_plot_page()
+        for key, value in patch.items():
+            if hasattr(page.state, key):
+                setattr(page.state, key, value)
+        page.state.display_options = page.state.display_options.normalized()
+        self.display_options = page.state.display_options
+        self.current_view_config = page.current_view_config
+
+    def mark_current_view_dirty(self) -> None:
+        state = self.current_view_state()
+        if state is not None:
+            state.dirty = True
+
+    def request_render_current_view(self, reason: str = "") -> bool:
+        return self.refresh_current_plot(preserve_view=True)
+
+    def apply_curve_config_update(self, curve_id: str, **patch) -> PlotCurveConfig | None:
+        state = self.current_view_state()
+        if state is None:
+            return None
+        curve = state.curve_configs.get(curve_id)
+        if curve is None:
+            return None
+        for key, value in patch.items():
+            if hasattr(curve, key):
+                setattr(curve, key, value)
+        state.dirty = True
+        self._current_curve_configs = dict(state.curve_configs)
+        return curve
+
+    def apply_display_options_update(self, options: PlotDisplayOptions) -> None:
+        page = self.current_plot_page()
+        page.set_display_options(options.normalized())
+        self.display_options = page.display_options.normalized()
+        self.current_view_config = page.current_view_config
+
     def reset_current_view(self) -> None:
         self.current_plot_page().plot_widget.reset_view()
 
@@ -291,26 +333,22 @@ class MainWindow(QMainWindow):
 
         title = f"{source_page.title} / 区间 {self._range_plot_counter}"
         self._range_plot_counter += 1
-        placeholder = PlotViewConfig(title=title)
-        view_config = source_page.clone_view_config(placeholder.view_id, title)
-        if view_config is None:
+        if source_page.current_view_config is None:
             self.statusBar().showMessage("当前图页没有可复制的曲线配置")
             return
 
-        page = self.plot_browser.add_plot_view(
+        page = self.plot_browser.add_x_range_view(
+            source_page,
             title=title,
-            display_options=replace(source_page.display_options),
-            view_config=view_config,
+            x_range_filter=selection,
+            axis_mode=source_page.display_options.x_axis_mode,
             make_current=True,
         )
         self._connect_plot_page_signals(page)
-        page.current_source_id = source_page.current_source_id
-        page.x_column = source_page.x_column
-        page.y_columns = list(source_page.y_columns)
-        page.x_range_filter = selection
-        page.x_range_axis_mode = source_page.display_options.x_axis_mode
-        page.x_range_selection_enabled = False
-        page.x_range_selection = None
+        view_config = page.current_view_config
+        if view_config is None:
+            self.statusBar().showMessage("当前图页没有可复制的曲线配置")
+            return
         self.session.add_view(view_config, make_active=True)
         self._on_plot_page_changed(page)
 
@@ -1019,6 +1057,7 @@ class MainWindow(QMainWindow):
         self.session.add_view(view_config)
         page.title = view_config.title
         page.set_view_config(view_config)
+        self.update_current_view_state(source_id=data_source.source_id, x_column=x_column, y_columns=list(y_columns))
         self.plot_browser.setTabText(self.plot_browser.currentIndex(), page.title)
         self.current_view_config = view_config
         self.display_options = page.display_options.normalized()
@@ -1066,21 +1105,10 @@ class MainWindow(QMainWindow):
 
         target_page = page or self.current_plot_page()
         request_id = uuid4().hex
+        target_page.set_view_config(view_config)
         target_page.last_request_id = request_id
         target_page.display_options = target_page.display_options.normalized()
-
-        request = PlotPrepareRequest(
-            source_id=data_source.source_id,
-            file_name=data_source.file_name,
-            dataframe=data_source.dataframe,
-            x_column=view_config.curves[0].x_column if view_config.curves else "",
-            y_columns=[curve.y_column for curve in view_config.curves],
-            curve_configs={curve.curve_id: curve for curve in view_config.curves},
-            display_options=replace(target_page.display_options),
-            view_id=target_page.view_id,
-            request_id=request_id,
-            x_range_filter=target_page.x_range_filter,
-        )
+        request = self.build_plot_prepare_request_from_state(target_page.state, data_source, request_id)
         thread = QThread(self)
         worker = PlotPrepareWorker(request)
         worker.moveToThread(thread)
@@ -1230,8 +1258,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         page = self.current_plot_page()
         previous_options = page.display_options
-        page.set_display_options(options.normalized())
-        self.display_options = page.display_options.normalized()
+        self.apply_display_options_update(options.normalized())
         self.app_settings.plot_display = replace(self.display_options)
         self.current_view_config = page.current_view_config
         self._sync_current_curve_configs_for_options(previous_options)
@@ -1314,48 +1341,30 @@ class MainWindow(QMainWindow):
 
     def on_curve_visibility_changed(self, curve_id: str, visible: bool) -> None:
         self.plot_widget.set_curve_visible(curve_id, visible)
-        curve = self._find_current_curve(curve_id)
-        if curve is not None:
-            curve.visible = visible
-        if curve_id in self._current_curve_configs:
-            self._current_curve_configs[curve_id].visible = visible
-        self.statusBar().showMessage("曲线显示状态已更新")
+        self.apply_curve_config_update(curve_id, visible=visible)
+        self.statusBar().showMessage("?????????")
 
     def on_curve_name_changed(self, curve_id: str, name: str) -> None:
         self.plot_widget.update_curve_style(curve_id, {"display_name": name, "name_is_custom": True})
-        curve = self._find_current_curve(curve_id)
-        if curve is not None:
-            curve.display_name = name
-            curve.name_is_custom = True
-        if curve_id in self._current_curve_configs:
-            self._current_curve_configs[curve_id].display_name = name
-            self._current_curve_configs[curve_id].name_is_custom = True
-        self.statusBar().showMessage("曲线名称已更新")
+        self.apply_curve_config_update(curve_id, display_name=name, name_is_custom=True)
+        self.statusBar().showMessage("???????")
 
     def on_curve_style_changed(self, curve_id: str, style: dict) -> None:
         style = dict(style)
         if "line_width" in style:
             style["line_width_is_custom"] = True
         self.plot_widget.update_curve_style(curve_id, style)
-        curve = self._find_current_curve(curve_id)
-        if curve is not None:
-            for key, value in style.items():
-                if hasattr(curve, key):
-                    setattr(curve, key, value)
-        self.statusBar().showMessage("曲线样式已更新")
+        self.apply_curve_config_update(curve_id, **style)
+        self.statusBar().showMessage("???????")
 
     def on_curve_axis_changed(self, curve_id: str, axis: str) -> None:
         axis_key = normalize_y_axis(axis)
-        curve = self._find_current_curve(curve_id)
-        if curve is None:
+        if self.apply_curve_config_update(curve_id, axis=axis_key) is None:
             return
-        curve.axis = axis_key
-        if curve_id in self._current_curve_configs:
-            self._current_curve_configs[curve_id].axis = axis_key
         self.plot_widget.set_curve_axis(curve_id, axis_key)
         self.refresh_current_plot(preserve_view=True)
-        axis_label = "右轴" if axis_key == Y_AXIS_RIGHT else "左轴"
-        self.statusBar().showMessage(f"曲线 Y 轴已切换为 {axis_label}")
+        axis_label = "??" if axis_key == Y_AXIS_RIGHT else "??"
+        self.statusBar().showMessage(f"?? Y ????? {axis_label}")
 
     def _find_current_curve(self, curve_id: str) -> PlotCurveConfig | None:
         if self.current_view_config is None:
@@ -1519,6 +1528,25 @@ class MainWindow(QMainWindow):
         thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self._on_export_thread_finished)
         thread.start()
+
+    def build_plot_prepare_request_from_state(
+        self,
+        state: PlotViewState,
+        data_source: CurveDataSource,
+        request_id: str | None = None,
+    ) -> PlotPrepareRequest:
+        return PlotPrepareRequest(
+            source_id=data_source.source_id,
+            file_name=data_source.file_name,
+            dataframe=data_source.dataframe,
+            x_column=state.x_column,
+            y_columns=list(state.y_columns),
+            curve_configs=dict(state.curve_configs),
+            display_options=replace(state.display_options.normalized()),
+            view_id=state.view_id,
+            request_id=request_id or state.latest_request_id,
+            x_range_filter=state.x_range_filter,
+        )
 
     def _visible_y_columns_for_page(self, page: PlotTabPage) -> list[str]:
         if page.current_view_config is None:

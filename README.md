@@ -153,3 +153,11 @@ core 层不依赖 PyQt5 / pyqtgraph；UI 层通过 core 数据模型读取数据
 - Clicking Plot loads the selected file on demand if full data has not been loaded yet, then continues plotting automatically.
 - CSV folder loads continue to use the configured encoding order from `app_settings.ini`.
 - Optional automatic header pre-read is represented by the `folder.auto_read_headers` setting; the default behavior is on-demand loading.
+
+## View State Architecture
+
+- Each plot tab stores lightweight tab state in `PlotViewState`.
+- `PlotViewState` keeps source references, selected X/Y columns, display options, curve configs, X range state, view range, and the latest render request id.
+- It does not store DataFrame objects, downsampled arrays, QWidget instances, or pyqtgraph items.
+- `PlotTabPage` now primarily hosts a `PlotWidget` plus its `PlotViewState`.
+- Plot prepare requests are built from `PlotViewState`, reducing scattered state mutation before rendering.

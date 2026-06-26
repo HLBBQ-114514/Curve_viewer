@@ -1,6 +1,7 @@
 numpy
 pandas
 openpyxl
+xlrd
 PyQt5
 pyqtgraph
 python-dateutil

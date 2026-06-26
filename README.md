@@ -38,6 +38,7 @@ python -m curve_viewer.main
 - 顶部工具栏、左侧数据源列表、中间绘图区、右侧曲线配置区和底部状态栏。
 - 导入 CSV 文件，按 `utf-8-sig` / `utf-8` / `gb18030` / `gbk` 顺序尝试。
 - 导入 xlsx / xlsm / xls 文件，默认读取第一个 sheet，并预留 sheet 选择接口。
+- Excel 导入会先识别文件头：`.xlsx/.xlsm` 使用 `openpyxl`，旧版 `.xls` 使用 `xlrd`，避免把 BIFF/OLE 文件误当成 zip 格式。
 - 文件导入、表头读取、列识别和数据源构建在后台线程执行，大 Excel / CSV 导入时主界面不应冻结。
 - Excel / CSV 导入进度第一版使用不确定进度提示；取消导入为尽力取消，pandas 正在读取文件时可能无法立即中断。
 - 表头读取、列类型识别和数据源缓存。

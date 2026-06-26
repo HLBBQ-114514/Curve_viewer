@@ -8,6 +8,7 @@ dependencies:
   - numpy
   - pandas
   - openpyxl
+  - xlrd
   - pyqt
   - pyqtgraph
   - python-dateutil

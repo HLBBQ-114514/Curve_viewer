@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import zlib
 from pathlib import Path
 
 import pandas as pd
@@ -15,6 +17,11 @@ from curve_viewer.ui.folder_file_worker import (
 )
 
 
+_SAMPLE_XLS_ZLIB_BASE64 = (
+    "eNrtWD1oFEEU/mZz/ySXvfMiJEI4AkaNacTGJlkVNJUxaqGIoJfcgpLjIkcKY2M0XikIVopNII1N1MYoKmhnIUS0EAThTksrQcEiufXNd7t4iSlyoPGH+Zb55u2bNzPvbt683dlXi6nK7P2uKlZhEC2oeXFEGnRKSjy4sSHtnqfFoI5J8Qz+KcRjspCRMB63vYzqNdTrXYWFe6HnwsAHKadwHsMTRTe7gdhPH3JK+zAgrHBbNEl00qs0eYy8iXyXlk/Ie6m5Rh4Q24o6iUVnuG+PH8UnrB62JaHHXWCfd9TsQgde6Ci+dF3VbcPYVzqXK/ydDd2hVsxB1m3ILbqlXKGCjCzgHL56WeBLsFOfZY1+Y/UKov+2Uh9dQ3/DCgHT8M4wwMuSUxda6on0cCF/7KzrTi6JTgemVU+/F6RMJXQa5ra1V2zbNoZzq3Ae7ZRT7GfLeEt3Pr8+NDrinKZmmqm6ntC3ah/g4bLuIZ2TbKEbtO0j7yRf4ahbKHeRMxKKUveOdPjCwRnaXGVrr8yzm3jjbGuQt4tc/nTkYXf5o7ND5Pmh6sXM/FtnFj3ygMlLf33NoF/1q1s3NR45Qa38zf+e3PlTIohZtu+75z+12rGMBMUUuX6n/x3l26tV9k9lDkX7CDlJe21prWFp0SZBTtNy0ErjgVZLKvqBBAwMDAwMDAwMDAz+MJT/mq9f+PVBIOwfJqL+d51lKTXzmeS/xVFMyDUpB9MDKEpdwlRT8bMZYRWMpdbZJ/heqHFcZi9hHKP0Y7zp+JXjl2r8PevuaP+6LdTs/LVm/PzN838HSra+3w=="
+)
+
+
 def _entry(path: Path, file_type: str) -> FolderFileEntry:
     stat = path.stat()
     return FolderFileEntry(
@@ -25,6 +32,10 @@ def _entry(path: Path, file_type: str) -> FolderFileEntry:
         file_size=stat.st_size,
         modified_time=stat.st_mtime,
     )
+
+
+def _write_sample_xls(path: Path) -> None:
+    path.write_bytes(zlib.decompress(base64.b64decode(_SAMPLE_XLS_ZLIB_BASE64)))
 
 
 def test_folder_file_worker_requests_and_classes_can_be_created(tmp_path: Path) -> None:
@@ -80,4 +91,19 @@ def test_read_excel_metadata_and_load_data(tmp_path: Path) -> None:
     assert [column.name for column in metadata.columns] == ["x", "y"]
     assert loaded.data_source.sheet_name == "SheetA"
     assert loaded.data_source.dataframe.shape == original.shape
+    assert loaded.data_source.dataframe.to_dict("list") == {"x": [1, 2], "y": [3, 4]}
+
+
+def test_read_legacy_xls_metadata_and_load_data(tmp_path: Path) -> None:
+    excel_path = tmp_path / "legacy.xls"
+    _write_sample_xls(excel_path)
+    entry = _entry(excel_path, "excel")
+
+    metadata = read_file_metadata(MetadataRequest(entry, preview_rows=1))
+    entry.sheets = metadata.sheets
+    loaded = load_folder_file_data(DataLoadRequest(entry))
+
+    assert metadata.sheets == ["OldSheet"]
+    assert [column.name for column in metadata.columns] == ["x", "y"]
+    assert loaded.data_source.sheet_name == "OldSheet"
     assert loaded.data_source.dataframe.to_dict("list") == {"x": [1, 2], "y": [3, 4]}

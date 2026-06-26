@@ -126,7 +126,7 @@ def read_file_metadata(
     else:
         sheets = list_excel_sheets(entry.file_path)
         sheet_name = sheets[0] if sheets else None
-        dataframe = pd.read_excel(entry.file_path, sheet_name=sheet_name or 0, engine="openpyxl", nrows=request.preview_rows)
+        dataframe = load_excel(entry.file_path, sheet_name=sheet_name, nrows=request.preview_rows)
 
     _check_cancelled(is_cancelled)
     columns = detect_columns(dataframe)
